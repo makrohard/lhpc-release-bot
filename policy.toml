@@ -36,6 +36,10 @@ track = "tip"
 [source."src/loraham-kiss-tnc"]
 track = "tip"
 
+[source."src/loraham-meshtastic-bridge"]
+track = "manual"
+why = "our own bridge, released by a tag and moved by hand with the Meshtastic change that needs it; it needs the real daemon and the test lab runs a fake one, so a move could not be proved there"
+
 [source."src/meshcom-loraham-bridge"]
 track = "tip"
 
