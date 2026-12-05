@@ -1083,8 +1083,25 @@ def stage_build(ctx: Ctx) -> int:
             att.published[unit] = entries[unit]
             ctx.save_attempt(number, att)
 
-    for unit in units:
+    # The Pi's build stops the release as before. A PC target's failure is not a stop: it is
+    # noted in the attempt and flagged as a degraded binary, which closes itself once published.
+    pi = [u for u in units if split_unit(u)[1] == PI_TARGET]
+    for unit in pi:
         _judge_build(ctx, att, number, unit, runs[unit], entries[unit], v3)
+    pc = [u for u in units if u not in pi]
+    seen = {}
+    for unit in pc:
+        try:
+            _judge_build(ctx, att, number, unit, runs[unit], entries[unit], v3)
+        except Stop as stop:
+            seen[unit] = stop.observed
+            att.notes.append(f"{unit} binary not published (a PC target, not a stop): "
+                             f"{stop.observed}")
+            ctx.summary(f"\n{unit}: {stop.observed} Not a stop: a PC target.")
+    if seen:
+        ctx.save_attempt(number, att)
+    if pc:
+        _degraded(ctx, "binary", seen, set(pc))
     return 0
 
 
@@ -1102,7 +1119,9 @@ def _judge_build(ctx: Ctx, att: Attempt, number: int, unit: str, run: dict, entr
         # runner, the network, or a cancellation. It attributes only when the build ITSELF says
         # the recipe broke — the same marker the release lane emits, written by the builder at
         # its own compile step and read here, bound to this stack, this run and this candidate.
-        att.regression = _builder_regression(ctx, split_unit(unit)[0], run_id, run, att)
+        # Attributed only from the Pi's build: a PC target's failure never holds a pin.
+        if split_unit(unit)[1] == PI_TARGET:
+            att.regression = _builder_regression(ctx, split_unit(unit)[0], run_id, run, att)
         if att.regression:
             att.evidence = (f"binary build run {run_id} for {unit} on "
                             f"{att.candidate_sha[:9]}")

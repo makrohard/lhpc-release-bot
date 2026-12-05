@@ -475,10 +475,14 @@ class _TargetsCtx:
     run_id = "500"
     run_url = "https://example.invalid/run/500"
 
-    def __init__(self, stack, index, red=(), unclaimed=()):
+    def __init__(self, stack, index, red=(), unclaimed=(), timeouts=(), regress=(),
+                 open_issue=""):
         self.gh = self.bot_gh = self
         self.stack, self.index, self.red, self.unclaimed = stack, index, set(red), set(unclaimed)
+        # `regress`: red runs whose builder blamed the recipe, as their own execution.
+        self.timeouts, self.regress, self.open_issue = set(timeouts), set(regress), open_issue
         self.log, self.summaries, self.frags = [], [], {}
+        self.opened, self.closed, self.saved_notes = [], [], []
         self.att = Attempt(run_id="500", state="prepared", version="0.3.7", base_sha="b" * 40,
                            candidate_sha=CAND, branch="pins/0.3.7-500",
                            binary_index="index-v3.json")
@@ -489,6 +493,7 @@ class _TargetsCtx:
 
     def save_attempt(self, number, att):
         self.log.append(("save", list(att.dispatched), sorted(att.runs)))
+        self.saved_notes.append(len(att.notes))
 
     def record_run(self, repo, run_id):
         return {"repo": repo, "id": int(run_id), "workflow": 9, "attempt": 1, "sha": CAND}
@@ -510,12 +515,19 @@ class _TargetsCtx:
 
     def wait(self, repo, run_id, bound):
         self.log.append(("wait", int(run_id), bound))
+        if int(run_id) in self.timeouts:
+            return {"timed_out": True, "html_url": f"https://example.invalid/build/{run_id}"}
         return {"conclusion": "failure" if int(run_id) in self.red else "success",
-                "workflow_id": 9, "run_attempt": 1, "head_sha": "d" * 40,
+                "workflow_id": 9, "run_attempt": 1,
+                "head_sha": CAND if int(run_id) in self.regress else "d" * 40,
                 "html_url": f"https://example.invalid/build/{run_id}"}
 
     def artifact_member(self, repo, run_id, name, suffix, attempt=1):
         import json
+        if suffix.endswith(".regression"):
+            return (f"STACK-REGRESSION stack={self.stack} phase=build\nbuilder-run: {run_id}\n"
+                    f"builder-attempt: 1\nlhpc-commit: {CAND}\n".encode()
+                    if int(run_id) in self.regress else b"")
         if suffix != ".frag.json" or int(run_id) in self.unclaimed:
             return b""
         stack, target = self.frags[int(run_id)]
@@ -524,6 +536,24 @@ class _TargetsCtx:
 
     def failing_jobs(self, repo, run_id, attempt, lines=20):
         return [("build", f"https://example.invalid/job/{run_id}", "E   compile failed")]
+
+    def open_issues(self, repo, label):
+        return ([{"number": 9, "title": f"degraded binary: {self.open_issue}"}]
+                if self.open_issue and label == "degraded" else [])
+
+    def create_issue(self, repo, title, body, labels):
+        self.opened.append(title)
+        return {"number": 10}
+
+    def comments(self, repo, number):
+        return []
+
+    def comment(self, repo, number, body):
+        pass
+
+    def update_issue(self, repo, number, **fields):
+        if fields.get("state") == "closed":
+            self.closed.append(number)
 
 
 def _meshcom_index():
@@ -594,6 +624,42 @@ def test_every_target_is_claimed_before_a_red_one_stops_the_stage(monkeypatch):
     with pytest.raises(cli.Stop, match="meshcom binary build did not succeed"):
         _build(monkeypatch, ctx, "meshcom")
     assert sorted(ctx.att.published) == ["meshcom@amd64-resolute", "meshcom@amd64-trixie"]
+
+
+def test_a_red_pc_build_is_flagged_and_never_stops_the_release(monkeypatch):
+    """The amd64-resolute build (run 701) is red, even with the builder blaming the recipe: the
+    Pi's build is published, the stage goes on, the PC target is noted and flagged, and no pin is
+    held for it."""
+    ctx = _TargetsCtx("meshcom", _meshcom_index(), red={701}, unclaimed={701}, regress={701})
+    assert _build(monkeypatch, ctx, "meshcom") == 0
+    assert ctx.att.regression == []
+    assert "meshcom@amd64-resolute binary not published" in "\n".join(ctx.att.notes)
+    assert ctx.saved_notes[-1] == len(ctx.att.notes) == 1      # the note is in the record
+    assert ctx.opened == ["degraded binary: meshcom@amd64-resolute"]
+    assert sorted(ctx.att.published) == ["meshcom", "meshcom@amd64-trixie"]
+
+
+def test_a_pc_build_that_misses_the_shared_deadline_is_flagged_and_stays_recorded(monkeypatch):
+    """It may still publish later, so recovery must still know its run."""
+    ctx = _TargetsCtx("meshcom", _meshcom_index(), timeouts={702}, unclaimed={702})
+    assert _build(monkeypatch, ctx, "meshcom") == 0
+    assert ctx.opened == ["degraded binary: meshcom@amd64-trixie"]
+    assert "meshcom@amd64-trixie" in ctx.att.dispatched
+    assert "binary:meshcom@amd64-trixie" in ctx.att.runs
+
+
+def test_a_pc_target_published_again_closes_its_issue(monkeypatch):
+    ctx = _TargetsCtx("meshcom", _meshcom_index(), open_issue="meshcom@amd64-trixie")
+    assert _build(monkeypatch, ctx, "meshcom") == 0
+    assert ctx.closed == [9] and ctx.opened == []
+
+
+def test_a_pi_build_blamed_by_its_builder_still_stops_and_holds_the_stack(monkeypatch):
+    from bot import cli
+    ctx = _TargetsCtx("meshcom", _meshcom_index(), red={700}, unclaimed={700}, regress={700})
+    with pytest.raises(cli.Stop, match="meshcom binary build did not succeed"):
+        _build(monkeypatch, ctx, "meshcom")
+    assert ctx.att.regression == ["meshcom"]
 
 
 def test_an_index_entry_naming_no_target_stops_the_build_before_any_dispatch(monkeypatch):
