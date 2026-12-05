@@ -10,6 +10,8 @@ Milestones only.
   published; a PC entry of that pin alone no longer starts a build whose smoke cannot run.
 - A moved binary stack is built for every target it already has in the binary index, not only
   for the Pi: PC installs get binaries at the new pins too.
+- The image tag names the images their gate withheld (`withhold: <variant>`); the image stage
+  checks only the variants it builds and stops if a withheld one is published anyway.
 - The prove stage also starts the PC image's gate runs (the install-pc Debian job, the test lab's
   PC job); one that is not green marks the PC image withheld and never stops the release.
 - src/reticulum, src/lxmf and src/nomadnet are no longer held: the controller now stops RNS 1.6.1

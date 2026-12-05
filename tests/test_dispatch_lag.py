@@ -115,3 +115,67 @@ def test_any_other_error_on_a_dispatched_run_raises_at_once(clock):
     with pytest.raises(ghmod.GitHubError, match="403") as err:
         gh.dispatched_run(cli.IMG, 4242)
     assert err.value.status == 403 and gh.reads == 1 and clock[0] == 0
+
+
+class _TagPushed(Exception):
+    """The release tag of the images repository was pushed; the build search would start."""
+
+
+def _image_tag_message(monkeypatch, tmp_path, att) -> str:
+    """Drive `stage_image` for a release whose image tag does not exist yet, up to its push, and
+    return the annotation of the tag it made."""
+    calls = []
+    monkeypatch.setattr(cli, "git", lambda *a, **k: calls.append(a) or "")
+    (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n")
+
+    class Gh(_ImageGh):
+        def ref(self, repo, ref):
+            return ""                       # no image tag yet
+
+        def get(self, path):
+            raise _TagPushed(path)
+
+    class Ctx(_Ctx):
+        def __init__(self):
+            super().__init__(Gh())
+            self.att = att
+
+        def clone(self, repo, ref="", token=""):
+            return tmp_path
+
+    with pytest.raises(_TagPushed):
+        cli.stage_image(Ctx())
+    (tag,) = [a for a in calls if a[:2] == ("tag", "-a")]
+    return tag[tag.index("-m") + 1]
+
+
+@pytest.mark.parametrize("withheld", [[], ["pc-headless"]])
+def test_the_image_tag_names_the_images_a_gate_withheld_and_only_then(monkeypatch, tmp_path,
+                                                                      withheld):
+    att = Attempt(run_id="100", state="released", version="0.14.0", base_sha="b" * 40,
+                  candidate_sha=CAND, branch="pins/0.14.0-100")
+    att.withheld = withheld
+    message = _image_tag_message(monkeypatch, tmp_path, att)
+    assert f"lhpc-commit: {CAND}\n" in message
+    assert ("withhold: pc-headless\n" in message) == bool(withheld)
+    assert ("withhold:" in message) == bool(withheld)
+
+
+@pytest.mark.parametrize("assets, complete", [
+    ([n for n in cli.IMAGE_EVIDENCE if "desktop" not in n], True),     # the withheld one absent
+    (list(cli.IMAGE_EVIDENCE), False),                                  # published anyway
+])
+def test_a_withheld_image_needs_no_evidence_and_may_not_be_published(assets, complete):
+    """`finish` resumes an image whose desktop variant a gate withheld: the release is complete
+    without it, and a release that carries it anyway is not this release's image."""
+    class Gh(_ImageGh):
+        def release_by_tag(self, repo, tag):
+            return {"draft": False, "assets": [{"name": n} for n in assets]}
+
+    ctx = _Ctx(Gh(listed_from=10**6))
+    ctx.att.withheld = ["desktop"]
+    if complete:
+        assert cli.stage_image(ctx) == 0 and ctx.att.state == "image-published"
+    else:
+        with pytest.raises(Dispatched):     # not complete: the builder is started again
+            cli.stage_image(ctx)

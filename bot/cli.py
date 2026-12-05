@@ -2207,6 +2207,8 @@ def stage_image(ctx: Ctx) -> int:
     tag = f"v{att.version}"
     att.image_tag = tag
     ctx.save_attempt(number, att)
+    built = [v for v in IMAGE_VARIANTS if v not in att.withheld]
+    withheld = f" (withheld by its gate: {', '.join(att.withheld)})" if att.withheld else ""
 
     if not ctx.gh.ref(IMG, f"tags/{tag}"):
         img = ctx.clone(IMG, "main")
@@ -2215,16 +2217,18 @@ def stage_image(ctx: Ctx) -> int:
         git("add", "-A", cwd=img)
         git("commit", "-q", "-m", f"{tag}: rebuild on loraham-pi-control {tag} "
             f"({att.candidate_sha[:7]})", cwd=img)
+        # `withhold:` names the images a gate withheld; the images builder leaves them out.
         git("tag", "-a", tag, "-m",
             f"auto-release: rebuild on loraham-pi-control {tag} ({att.candidate_sha[:7]})\n"
-            f"lhpc-commit: {att.candidate_sha}\n", cwd=img)
+            f"lhpc-commit: {att.candidate_sha}\n"
+            + (f"withhold: {' '.join(att.withheld)}\n" if att.withheld else ""), cwd=img)
         git("push", "--atomic", "origin", "HEAD:refs/heads/main", f"refs/tags/{tag}", cwd=img)
         run_id = _find_image_run(ctx, tag)
     else:
         # Resuming. Ask FIRST whether the image is already there: a wait that timed out while the
         # build actually succeeded would otherwise rebuild both variants from scratch.
         done = image_problems(tag, att.candidate_sha, {}, ctx.gh.release_by_tag(IMG, tag),
-                              ctx.gh.tag_message(IMG, tag))
+                              ctx.gh.tag_message(IMG, tag), built, att.withheld)
         if not done:
             att.state = "image-published"
             att.notes.append(f"image {tag} was already published; nothing rebuilt")
@@ -2254,8 +2258,8 @@ def stage_image(ctx: Ctx) -> int:
     ctx.save_attempt(number, att)
 
     run = _wait(ctx, att.runs["image"], BOUNDS["image"], att, number)
-    reasons = image_problems(tag, att.candidate_sha, run,
-                             ctx.gh.release_by_tag(IMG, tag), ctx.gh.tag_message(IMG, tag))
+    reasons = image_problems(tag, att.candidate_sha, run, ctx.gh.release_by_tag(IMG, tag),
+                             ctx.gh.tag_message(IMG, tag), built, att.withheld)
     if reasons:
         att.notes.append(f"image {tag} not published: {reasons[0]}")
         ctx.save_attempt(number, att)
@@ -2266,9 +2270,10 @@ def stage_image(ctx: Ctx) -> int:
                    f"workflow with mode `finish` once the cause is fixed.",
                    detail=run.get("html_url", ""))
     att.state = "image-published"
-    att.notes.append(f"image {tag} published")
+    att.notes.append(f"image {tag} published: {', '.join(built)}{withheld}")
     ctx.save_attempt(number, att)
-    ctx.summary(f"image **{tag}** published. Integration: {att.integration or 'still owed'}.")
+    ctx.summary(f"image **{tag}** published: {', '.join(built)}{withheld}. Integration: "
+                f"{att.integration or 'still owed'}.")
     return 0
 
 
@@ -2276,21 +2281,31 @@ def stage_image(ctx: Ctx) -> int:
 # Everything the image publisher writes for a bot-made release — its `assemble` step is the
 # source of truth, and it refuses to publish without any of these. The list was a hand-kept
 # subset, so a build whose signature or package report never landed read as a published image.
-IMAGE_EVIDENCE = ("loraham-lhpc-lite.img.xz", "loraham-lhpc-desktop.img.xz",
-                  "loraham-lhpc-lite.img.xz.sha256", "loraham-lhpc-desktop.img.xz.sha256",
-                  "provenance-lite.json", "provenance-desktop.json",
-                  "components-lite.txt", "components-desktop.txt",
-                  "packages-lite.txt", "packages-desktop.txt",
-                  "SHA256SUMS", "signature.txt", "AUTO-RELEASE")
+# The image variants the images builder makes for a bot release.
+IMAGE_VARIANTS = ("lite", "desktop")
+
+
+def image_evidence(variants) -> tuple:
+    """The assets of a release that carries `variants`: each image with its evidence, and the
+    release-wide files."""
+    return (*(f"loraham-lhpc-{v}.img.xz" for v in variants),
+            *(f"loraham-lhpc-{v}.img.xz.sha256" for v in variants),
+            *(f"provenance-{v}.json" for v in variants),
+            *(f"components-{v}.txt" for v in variants),
+            *(f"packages-{v}.txt" for v in variants),
+            "SHA256SUMS", "signature.txt", "AUTO-RELEASE")
+
+
+IMAGE_EVIDENCE = image_evidence(IMAGE_VARIANTS)
 
 
 def image_problems(tag: str, candidate: str, run: dict, release: dict,
-                   tag_message: str) -> list:
+                   tag_message: str, variants=IMAGE_VARIANTS, withheld=()) -> list:
     """Why this is not a published image for THIS release. [] when it is.
 
     A green build is not a published image, and a published image is not THIS release's: the
-    release must be out of draft, carry both variants with their evidence, and its tag must
-    still name the controller commit this attempt released.
+    release must be out of draft, carry every built variant with its evidence, carry no image a
+    gate withheld, and its tag must still name the controller commit this attempt released.
     """
     out = []
     # A falsy `run` means "not asking about a build" — used to judge whether a release is already
@@ -2305,9 +2320,11 @@ def image_problems(tag: str, candidate: str, run: dict, release: dict,
     if release.get("draft"):
         out.append("the release is still a draft — its assets were not all verified")
     names = {a["name"] for a in release.get("assets", [])}
-    missing = [n for n in IMAGE_EVIDENCE if n not in names]
+    missing = [n for n in image_evidence(variants) if n not in names]
     if missing:
         out.append("the release is missing " + ", ".join(missing))
+    out += [f"{v} was withheld by its gate but is published" for v in withheld
+            if f"loraham-lhpc-{v}.img.xz" in names]
     if f"lhpc-commit: {candidate}" not in (tag_message or ""):
         out.append(f"{tag} does not name the controller commit this attempt released")
     return out

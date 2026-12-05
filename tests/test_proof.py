@@ -1068,3 +1068,13 @@ def test_a_green_ubuntu_job_read_on_the_candidate_closes_its_issue():
     ctx = _GateCtx(flag_issue=True)
     assert cli.stage_prove(ctx) == 0
     assert ctx.closed == [4]
+
+
+def test_the_image_stage_reads_the_withheld_image_from_the_saved_record(monkeypatch, tmp_path):
+    """The image stage is another job: what it knows of the gates is the record prove saved."""
+    from tests.test_dispatch_lag import _image_tag_message
+    ctx = _GateCtx(debian="failure")
+    assert cli.stage_prove(ctx) == 0
+    att = Attempt.from_body(ctx.bodies[-1])
+    att.state = "released"                  # the release stage's step, between the two jobs
+    assert "withhold: pc-headless\n" in _image_tag_message(monkeypatch, tmp_path, att)
