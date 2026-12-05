@@ -635,10 +635,10 @@ class _TargetsRecoverCtx(_RecoverCtx):
     went red with no fragment, the PC build (run 778) published and was never claimed (the build
     job stopped first, or its checkpoint was lost)."""
 
-    def __init__(self, *, live, snapshot_by_unit, pc_frag):
-        super().__init__(fragment=None, live=[], snapshot=[])
+    def __init__(self, *, live, snapshot_by_unit, pc_frag, pi_frag=None):
+        super().__init__(fragment=pi_frag, live=[], snapshot=[])
         from bot import cli
-        self.pc_frag = pc_frag
+        self.pc_frag, self.pi_frag = pc_frag, pi_frag
         self.index = {"schema": 3, "stacks": {"meshtastic": list(live)}}
         self.att.dispatched = ["meshtastic", "meshtastic@amd64-trixie"]
         self.att.index_snapshot = {"schema": 3, "stacks": {
@@ -649,7 +649,8 @@ class _TargetsRecoverCtx(_RecoverCtx):
         import json
         if member == ".frag.json":
             assert name == f"out-meshtastic-{run_id}", "the artifact is named after the STACK"
-            return json.dumps(self.pc_frag).encode() if int(run_id) == 778 else b""
+            frag = {778: self.pc_frag, 777: self.pi_frag}.get(int(run_id))
+            return json.dumps(frag).encode() if frag else b""
         return super().artifact_member(repo, run_id, name, member, attempt)
 
 
@@ -677,6 +678,34 @@ def test_recovery_claims_and_withdraws_an_unclaimed_pc_build_of_an_unproven_atte
     assert json.loads(inputs["keys_json"]) == {"meshtastic": [entry_key(mine)]}
     assert ctx.index["stacks"]["meshtastic"] == [old_pi, old_pc]
     assert ctx.att.published["meshtastic@amd64-trixie"]["sha256"] == mine["sha256"]
+    assert ctx.att.state == "restored"
+
+
+def test_recovery_withdraws_the_pi_and_the_pc_build_of_an_unproven_attempt_in_one_dispatch():
+    """Both targets published and the attempt is unproven, the common case: both own entries go
+    in ONE withdrawal under their stack, and the read-back finds each target at its snapshot."""
+    import json
+
+    from bot.cli import BIN, entry_key
+    old_pi, old_pc = v3entry("8"), dict(v3entry("9"), target="amd64-trixie")
+    mine_pi = _own()                                    # the Pi build, run 777, already claimed
+    frag = {"stack": "meshtastic", "filename": f"meshtastic-{'6' * 64}.tar.zst",
+            "sha256": "6" * 64, "lhpc_commit": CAND, "components": {"meshtastic": "2" * 40},
+            "target": "amd64-trixie"}
+    mine_pc = dict({k: v for k, v in frag.items() if k != "stack"},
+                   url=f"https://github.com/{BIN}/releases/download/binaries/{frag['filename']}",
+                   inputs={"meshtastic": "3" * 64}, published_at="2026-12-05T08:00:00Z",
+                   build_run="778.1")
+    ctx = _TargetsRecoverCtx(live=[mine_pc, mine_pi, old_pi, old_pc], pc_frag=frag,
+                             pi_frag=core(mine_pi),
+                             snapshot_by_unit={"meshtastic": [old_pi],
+                                               "meshtastic@amd64-trixie": [old_pc]})
+    assert _recover(ctx) == 0
+    (workflow, inputs), = ctx.dispatches
+    assert inputs["stacks"] == "meshtastic"
+    assert sorted(json.loads(inputs["keys_json"])["meshtastic"]) == sorted(
+        [entry_key(mine_pi), entry_key(mine_pc)])
+    assert ctx.index["stacks"]["meshtastic"] == [old_pi, old_pc]
     assert ctx.att.state == "restored"
 
 
