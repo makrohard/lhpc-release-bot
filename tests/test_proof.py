@@ -871,7 +871,7 @@ def test_prove_waits_for_ci_as_long_as_the_candidates_ci_yml_says(monkeypatch):
     assert waited[11] == 100 * 60
 
 
-# ------------------------------------------------- per-image gates, after a green release verdict
+# ------------------------------------- per-image gates, started beside the Pi run, judged after it
 # A gate run only ever withholds its image: the release verdict and the Pi images never wait on
 # it. Ids: the release testlab run 6, install-pc 8, the PC testlab run (`pc_verify`) 9.
 
@@ -1009,19 +1009,23 @@ def test_a_prove_stop_lists_only_the_release_verdicts_runs():
     assert "actions/runs/8" not in detail and DEBIAN not in detail
 
 
-def test_the_pc_testlab_run_starts_only_after_a_green_pi_verdict():
+def test_every_gate_run_starts_beside_the_pi_run():
     ctx = _GateCtx()
     assert cli.stage_prove(ctx) == 0
     started = {i: waited for i, _, waited in ctx.calls}
-    assert started[8] == []                 # install-pc: beside the Pi run
-    assert 6 in started[9]                  # the PC testlab run: after the Pi run was judged
+    assert started[8] == [] and started[9] == []    # nothing was waited for before either start
+    order = [i for i, _ in ctx.waited]
+    assert order.index(6) < order.index(8) and order.index(6) < order.index(9)
+    assert dict(ctx.waited)[8] == dict(ctx.waited)[9] == cli.IMAGE_GATE_WAIT
 
 
-def test_a_red_pi_lane_starts_no_pc_testlab_run():
-    ctx = _GateCtx(pi="failure")
-    with pytest.raises(cli.Stop):
+def test_a_red_pi_lane_stops_and_the_running_pc_run_is_never_its_cause():
+    ctx = _GateCtx(pi="failure", x86="failure")
+    with pytest.raises(cli.Stop) as stop:
         cli.stage_prove(ctx)
-    assert 9 not in [i for i, _, _ in ctx.calls]
+    assert 9 in [i for i, _, _ in ctx.calls]
+    assert 9 not in dict(ctx.waited)
+    assert "actions/runs/9" not in stop.value.detail and X86 not in stop.value.detail
 
 
 @pytest.mark.parametrize("left, bound", [(600, 600), (-5, 0)])

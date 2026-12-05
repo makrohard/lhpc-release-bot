@@ -85,14 +85,10 @@ IMAGE_GATES = {"pc-headless": (("install-pc", "doc-run (debian13)"),
                                ("testlab-pc", "release-verify-x86"))}
 # Read and reported as a degraded issue, never gating.
 FLAG_JOBS = (("install-pc", "doc-run (ubuntu2604)"),)
-# False: the PC testlab run starts only after a green Pi verdict (one testlab run at a time).
-# True starts it beside the Pi run.
-PC_PARALLEL = False
-# The PC testlab run's own wait when it runs after the Pi run. No PC proof run has been timed
-# yet; the estimate is 60-80 min, so 120 min leaves room for a runner queue.
-PC_RUN_WAIT = 120 * 60
-# The wait for a gate run that started together with the Pi run (install-pc, 15-17 min, and
-# the PC testlab run when PC_PARALLEL): it is done before the Pi run; this absorbs a queue.
+# Every gate run starts together with the Pi run (the PC testlab run is a dispatch of its own,
+# in its own LHPC concurrency group). The gates are waited for one after the other once the Pi
+# verdict is in; each gets this from the end of the previous wait, for the part of its run
+# that outlasts the Pi run (install-pc takes 15-17 min, so it is usually done by then).
 IMAGE_GATE_WAIT = 20 * 60
 # The prove job's own ceiling (release.yml `prove: timeout-minutes`; a test reads the file) and
 # what it needs outside stage_prove's waits (job set-up before, verdict and saves after). A gate
@@ -1572,8 +1568,7 @@ def stage_prove(ctx: Ctx) -> int:
     testlab = ctx.gh.dispatch(LHPC, TESTLAB_WORKFLOW, att.branch, {"release_verify": "true"})
     att.runs["testlab"] = ctx.record_run(LHPC, testlab)
     ctx.save_attempt(number, att)
-    refused = _dispatch_gate_runs(ctx, att, number,
-                                  ["install-pc"] + (["testlab-pc"] if PC_PARALLEL else []))
+    refused = _dispatch_gate_runs(ctx, att, number, list(GATE_RUNS))
 
     problems, lane_only, junit = prove_verdict(ctx, att, number)
 
@@ -1593,14 +1588,13 @@ def stage_prove(ctx: Ctx) -> int:
                    + "\n".join(f"- {p}" for p in problems),
                    "Recovery restores whatever this attempt published and deletes the candidate "
                    "branch; nothing was released.",
-                   # The verdict's runs only: an image gate run is never a cause of this stop.
+                   # The verdict's runs only: an image gate run is never a cause of this stop
+                   # (recovery cancels it with every other recorded run).
                    detail=_red_runs(ctx, {k: att.runs[k] for k in ("ci", "testlab")
                                           if k in att.runs}))
     ctx.summary(f"every required job succeeded on `{att.candidate_sha[:9]}`, and the release "
                 f"lane ran its cases.")
 
-    if not PC_PARALLEL:
-        refused |= _dispatch_gate_runs(ctx, att, number, ["testlab-pc"])
     withheld, seen, examined = image_gate_verdict(ctx, att, number, refused, started)
     att.withheld = sorted(withheld)
     att.notes += [f"image {v} withheld: " + "; ".join(withheld[v]) for v in att.withheld]
@@ -1659,8 +1653,6 @@ def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
     `withheld`: image -> reasons. `seen` (every job not green, a flag job included) and `examined`
     feed the `image-gate` degraded issue; only a run whose jobs were read is examined, so a run
     nobody read closes no issue."""
-    own = {"install-pc": IMAGE_GATE_WAIT,
-           "testlab-pc": IMAGE_GATE_WAIT if PC_PARALLEL else PC_RUN_WAIT}
     why, seen, examined = {}, {}, set()     # why: (run key, job) -> why it is not green
     for key in GATE_RUNS:
         names = [j for gates in IMAGE_GATES.values() for k, j in gates if k == key]
@@ -1669,7 +1661,7 @@ def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
         if key in refused or not rec:
             bad = dict.fromkeys(names, refused.get(key, "never dispatched"))
         else:
-            bound = _gate_bound(own[key], started)
+            bound = _gate_bound(IMAGE_GATE_WAIT, started)
             try:
                 run = _wait(ctx, rec, bound, att, number)
                 if run.get("timed_out"):
