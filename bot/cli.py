@@ -1053,6 +1053,10 @@ def stage_build(ctx: Ctx) -> int:
     # set. index.json has one entry per stack: the Pi's.
     units = units_of(stack, att.index_snapshot.get("stacks") or {}) if v3 else [stack]
     att.state = "mutated"
+    # The targets build side by side (lhpc-binaries groups builds per stack and target), so
+    # they share ONE bound from the first dispatch on: the job's ceiling holds however many
+    # targets a stack has and however long their dispatches took.
+    deadline = time.monotonic() + BOUNDS["binary"]
     for unit in units:
         # Recorded BEFORE the dispatch: a dispatch whose reply is lost has still started a
         # writer, and recovery must know a publish may exist for this unit.
@@ -1069,11 +1073,8 @@ def stage_build(ctx: Ctx) -> int:
                                               "target": target}))
             ctx.save_attempt(number, att)
 
-    # The targets build side by side (lhpc-binaries groups builds per stack and target), so
-    # they share ONE bound: the job's ceiling holds however many targets a stack has. Every
-    # unit is waited for and claimed before any is judged, so a stop at one never leaves a
-    # finished sibling unclaimed for recovery to puzzle over.
-    deadline = time.monotonic() + BOUNDS["binary"]
+    # Every unit is waited for and claimed before any is judged, so a stop at one never leaves
+    # a finished sibling unclaimed for recovery to puzzle over.
     runs, entries = {}, {}
     for unit in units:
         rec = att.runs[f"binary:{unit}"]

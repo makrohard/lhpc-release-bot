@@ -604,16 +604,35 @@ def test_a_stack_with_only_a_pi_entry_is_built_once_as_before(monkeypatch):
     assert ctx.att.dispatched == ["meshtastic"] and list(ctx.att.runs) == ["binary:meshtastic"]
 
 
-def test_the_targets_of_a_stack_share_one_bound(monkeypatch):
-    """Built side by side, they are waited for against ONE deadline: the second wait gets what
-    is left, so the job's ceiling holds however many targets a stack has."""
+def test_the_targets_of_a_stack_share_one_bound_from_the_first_dispatch(monkeypatch):
+    """Built side by side, they are waited for against ONE deadline that starts before the first
+    dispatch: the time the dispatches and their records take is already spent, each wait gets
+    what is left, so the job's ceiling holds however many targets a stack has."""
     from bot import cli
-    clock = iter([0.0, 0.0, 3000.0, 6000.0])
-    monkeypatch.setattr(cli.time, "monotonic", lambda: next(clock))
-    ctx = _TargetsCtx("meshcom", _meshcom_index())
+    now = [0.0]
+    monkeypatch.setattr(cli.time, "monotonic", lambda: now[0])
+
+    class Ctx(_TargetsCtx):
+        def save_attempt(self, number, att):
+            now[0] += 10.0
+            return super().save_attempt(number, att)
+
+        def dispatch(self, repo, workflow, ref, inputs=None):
+            now[0] += 100.0
+            return super().dispatch(repo, workflow, ref, inputs)
+
+        def wait(self, repo, run_id, bound):
+            got = super().wait(repo, run_id, bound)
+            now[0] += 3000.0
+            return got
+
+    ctx = Ctx("meshcom", _meshcom_index())
     _build(monkeypatch, ctx, "meshcom")
-    bound = cli.BOUNDS["binary"]
-    assert [e[2] for e in ctx.log if e[0] == "wait"] == [bound, bound - 3000, bound - 6000]
+    spent = 3 * 100.0 + 6 * 10.0            # three dispatches, each unit and run saved
+    bound = cli.BOUNDS["binary"] - spent
+    waits = [e[2] for e in ctx.log if e[0] == "wait"]
+    assert waits[0] == bound
+    assert waits[1:] == [bound - 3000 - 10, bound - 6000 - 20]   # one claim saved per wait
 
 
 def test_every_target_is_claimed_before_a_red_one_stops_the_stage(monkeypatch):

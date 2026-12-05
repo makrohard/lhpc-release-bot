@@ -709,6 +709,27 @@ def test_recovery_withdraws_the_pi_and_the_pc_build_of_an_unproven_attempt_in_on
     assert ctx.att.state == "restored"
 
 
+def test_recovery_withdraws_the_published_pi_build_and_leaves_an_unpublished_pc_target_alone():
+    """The Pi build published, the PC build was dispatched but never published (a PC target's
+    failure is not a stop, so the release went on and its prove failed). Only the Pi's own entry
+    is withdrawn; the PC target reads back as its own snapshot, which is no conflict."""
+    import json
+
+    from bot.cli import entry_key
+    old_pi, old_pc = v3entry("8"), dict(v3entry("9"), target="amd64-trixie")
+    mine_pi = _own()                                    # the Pi build, run 777, already claimed
+    ctx = _TargetsRecoverCtx(live=[mine_pi, old_pi, old_pc], pc_frag=None,
+                             pi_frag=core(mine_pi),
+                             snapshot_by_unit={"meshtastic": [old_pi],
+                                               "meshtastic@amd64-trixie": [old_pc]})
+    assert _recover(ctx) == 0
+    (workflow, inputs), = ctx.dispatches
+    assert json.loads(inputs["keys_json"]) == {"meshtastic": [entry_key(mine_pi)]}
+    assert ctx.index["stacks"]["meshtastic"] == [old_pi, old_pc]
+    assert "meshtastic@amd64-trixie" not in ctx.att.published
+    assert ctx.att.state == "restored" and ctx.closed == ["closed"]
+
+
 def test_a_proven_attempt_keeps_its_binary():
     """His Q1 is about UNPROVEN binaries only: a proven attempt in recovery withdraws nothing."""
     old, mine = v3entry("8"), _own()
