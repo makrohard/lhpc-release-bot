@@ -161,21 +161,42 @@ def test_the_image_tag_names_the_images_a_gate_withheld_and_only_then(monkeypatc
     assert ("withhold:" in message) == bool(withheld)
 
 
+@pytest.mark.parametrize("path", ["finish", "fresh"])
 @pytest.mark.parametrize("assets, complete", [
     ([n for n in cli.IMAGE_EVIDENCE if "desktop" not in n], True),     # the withheld one absent
     (list(cli.IMAGE_EVIDENCE), False),                                  # published anyway
 ])
-def test_a_withheld_image_needs_no_evidence_and_may_not_be_published(assets, complete):
-    """`finish` resumes an image whose desktop variant a gate withheld: the release is complete
+def test_a_withheld_image_needs_no_evidence_and_may_not_be_published(monkeypatch, tmp_path,
+                                                                     assets, complete, path):
+    """A gate withheld the desktop variant. On both ways the stage judges the image — `finish`
+    resuming a standing tag, and the weekly run after its own build — the release is complete
     without it, and a release that carries it anyway is not this release's image."""
     class Gh(_ImageGh):
+        def ref(self, repo, ref):
+            return "a" * 40 if path == "finish" else ""
+
         def release_by_tag(self, repo, tag):
             return {"draft": False, "assets": [{"name": n} for n in assets]}
 
-    ctx = _Ctx(Gh(listed_from=10**6))
+    class Ctx(_Ctx):
+        def clone(self, repo, ref="", token=""):
+            return tmp_path
+
+        def record_run(self, repo, run_id):
+            return {"repo": repo, "id": run_id}
+
+    if path == "fresh":                     # a new tag, then the build it started is waited for
+        (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n")
+        monkeypatch.setattr(cli, "git", lambda *a, **k: "")
+        monkeypatch.setattr(cli, "_find_image_run", lambda ctx, tag: 4242)
+        monkeypatch.setattr(cli, "_wait", lambda *a, **k: {**BUILDER, "conclusion": "success"})
+    ctx = Ctx(Gh(listed_from=10**6))
     ctx.att.withheld = ["desktop"]
     if complete:
         assert cli.stage_image(ctx) == 0 and ctx.att.state == "image-published"
-    else:
+    elif path == "finish":
         with pytest.raises(Dispatched):     # not complete: the builder is started again
+            cli.stage_image(ctx)
+    else:
+        with pytest.raises(cli.Stop, match="desktop was withheld by its gate but is published"):
             cli.stage_image(ctx)
