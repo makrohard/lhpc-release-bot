@@ -10,6 +10,8 @@ Milestones only.
   published; a PC entry of that pin alone no longer starts a build whose smoke cannot run.
 - A moved binary stack is built for every target it already has in the binary index, not only
   for the Pi: PC installs get binaries at the new pins too.
+- The prove stage also starts the PC image's gate runs (the install-pc Debian job, the test lab's
+  PC job); one that is not green marks the PC image withheld and never stops the release.
 - src/reticulum, src/lxmf and src/nomadnet are no longer held: the controller now stops RNS 1.6.1
   (LHPC testlab release-verify 45779297917, 18/18, on cons/c1-rns161-r4).
 - A GitHub rate limit no longer ends a stage: the call (any method; a rate-limited reply wrote

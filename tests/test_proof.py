@@ -869,3 +869,191 @@ def test_prove_waits_for_ci_as_long_as_the_candidates_ci_yml_says(monkeypatch):
     cli.prove_verdict(Ctx(), att, 7)
     assert (".github/workflows/ci.yml", "c" * 40) in read
     assert waited[11] == 100 * 60
+
+
+# ------------------------------------------------- per-image gates, after a green release verdict
+# A gate run only ever withholds its image: the release verdict and the Pi images never wait on
+# it. Ids: the release testlab run 6, install-pc 8, the PC testlab run (`pc_verify`) 9.
+
+DEBIAN, UBUNTU, X86 = "doc-run (debian13)", "doc-run (ubuntu2604)", "release-verify-x86"
+
+
+class _GateCtx(_GreenLaneCtx):
+    """stage_prove with the CI run green, the Pi lane at `pi`, and both gate runs faked."""
+
+    def __init__(self, *, pi="success", debian="success", ubuntu="success", x86="success",
+                 drop=(), sha=CAND, refuse=(), timeouts=(), unreadable=None, attempts=None,
+                 flag_issue=False):
+        def job(name, conclusion, head=CAND):
+            return {"name": name, "conclusion": conclusion, "head_sha": head}
+        install = [j for j in (job(DEBIAN, debian, sha), job(UBUNTU, ubuntu))
+                   if j["name"] not in drop]
+        super().__init__(jobs_by_run={
+            5: [job(n, "success") for n in cli.REQUIRED_CI],
+            6: [job(n, pi if n == cli.LANE_JOB else "success") for n in cli.REQUIRED_TESTLAB],
+            8: install,
+            # The PC run's other jobs are not the gate, whatever their colour.
+            9: [job("testlab", "failure"), job("testlab-x86", "failure"), job(X86, x86)]})
+        self.refuse, self.timeouts = refuse, timeouts
+        self.unreadable, self.attempts = unreadable or {}, attempts or {}
+        self.flag_issue, self.calls, self.waited, self.closed = flag_issue, [], [], []
+        self.bodies = []
+
+    def save_attempt(self, number, att):
+        self.bodies.append(att.to_body())       # what the image stage, another job, reads
+
+    @staticmethod
+    def _id(workflow, inputs):
+        # The interface names, written out: a rename on either side must fail here.
+        if workflow == "install-pc.yml":
+            return 8
+        return 9 if (inputs or {}).get("pc_verify") == "true" else 6
+
+    def dispatch(self, repo, workflow, ref, inputs=None):
+        run_id = self._id(workflow, inputs)
+        self.calls.append((run_id, dict(inputs or {}), [w for w, _ in self.waited]))
+        if run_id in self.refuse:
+            raise cli.GitHubError(f"POST {workflow} dispatches -> 422")
+        return run_id
+
+    def wait(self, repo, run_id, bound, external=None):
+        self.waited.append((int(run_id), bound))
+        if self.unreadable.get(int(run_id)) == "wait":
+            raise cli.GitHubError(f"GET /actions/runs/{run_id} -> 502")
+        if int(run_id) in self.timeouts:
+            return {"timed_out": True}
+        run = super().wait(repo, run_id, bound, external)
+        run["run_attempt"] = self.attempts.get(int(run_id), 1)
+        return run
+
+    def jobs(self, repo, run_id, attempt=1):
+        if self.unreadable.get(int(run_id)) == "jobs":
+            raise cli.GitHubError(f"GET /actions/runs/{run_id}/jobs -> 502")
+        return super().jobs(repo, run_id, attempt)
+
+    def open_issues(self, repo, label):
+        return ([{"number": 4, "title": f"degraded image-gate: {UBUNTU}"}]
+                if self.flag_issue and label == cli.DEGRADED else [])
+
+    def comments(self, repo, number):
+        return []
+
+    def comment(self, repo, number, body):
+        pass
+
+    def update_issue(self, repo, number, **fields):
+        if fields.get("state") == "closed":
+            self.closed.append(number)
+
+
+def _notes(ctx):
+    return "\n".join(ctx.att.notes)
+
+
+def test_a_red_pc_gate_withholds_the_pc_image_and_releases_the_rest():
+    ctx = _GateCtx(debian="failure", x86="failure")
+    assert cli.stage_prove(ctx) == 0
+    assert getattr(ctx.att, "withheld", None) == ["pc-headless"]
+    assert f"image pc-headless withheld: {DEBIAN}: failure; {X86}: failure" in _notes(ctx)
+    assert any("image pc-headless withheld" in s for s in ctx.summaries)
+    assert getattr(Attempt.from_body(ctx.bodies[-1]), "withheld", None) == ["pc-headless"]
+
+
+def test_green_pc_gates_withhold_nothing_and_a_red_ubuntu_run_is_only_reported():
+    ctx = _GateCtx(ubuntu="failure")
+    assert cli.stage_prove(ctx) == 0
+    assert [(i, inputs) for i, inputs, _ in ctx.calls] == [
+        (6, {"release_verify": "true"}), (8, {}), (9, {"pc_verify": "true"})]
+    assert getattr(ctx.att, "withheld", None) == []
+    assert [s for s in ctx.summaries if s.startswith("issue: degraded image-gate")] == [
+        f"issue: degraded image-gate: {UBUNTU}"]
+
+
+@pytest.mark.parametrize("over, reason", [
+    ({"debian": "skipped"}, f"{DEBIAN}: skipped"),
+    ({"drop": (DEBIAN,)}, f"{DEBIAN}: no such job in the run"),
+    ({"sha": "d" * 40}, f"{DEBIAN}: ran on ddddddddd, not the candidate"),
+    ({"attempts": {8: 2}}, f"{DEBIAN}: run attempt 2 is not the recorded 1"),
+    ({"timeouts": (8,)}, f"{DEBIAN}: did not finish within 20 min"),
+])
+def test_a_debian_job_that_is_not_green_on_this_candidate_withholds_the_pc_image(over, reason):
+    ctx = _GateCtx(**over)
+    assert cli.stage_prove(ctx) == 0
+    assert getattr(ctx.att, "withheld", None) == ["pc-headless"]
+    assert f"image pc-headless withheld: {reason}" in _notes(ctx)
+
+
+def test_a_refused_pc_dispatch_withholds_the_pc_image_and_stops_nothing():
+    ctx = _GateCtx(refuse=(9,))
+    assert cli.stage_prove(ctx) == 0
+    assert getattr(ctx.att, "withheld", None) == ["pc-headless"]
+    assert f"{X86}: dispatch refused: POST testlab.yml dispatches -> 422" in _notes(ctx)
+    assert "testlab-pc" not in ctx.att.runs
+
+
+def test_a_green_install_pc_run_never_masks_a_red_pi_lane():
+    with pytest.raises(cli.Stop):
+        cli.stage_prove(_GateCtx(pi="failure"))
+
+
+def test_a_prove_stop_lists_only_the_release_verdicts_runs():
+    ctx = _GateCtx(pi="failure", debian="failure")
+    with pytest.raises(cli.Stop) as stop:
+        cli.stage_prove(ctx)
+    detail = stop.value.detail
+    assert f"`{cli.LANE_JOB}`" in detail and "actions/runs/6" in detail
+    assert "actions/runs/8" not in detail and DEBIAN not in detail
+
+
+def test_the_pc_testlab_run_starts_only_after_a_green_pi_verdict():
+    ctx = _GateCtx()
+    assert cli.stage_prove(ctx) == 0
+    started = {i: waited for i, _, waited in ctx.calls}
+    assert started[8] == []                 # install-pc: beside the Pi run
+    assert 6 in started[9]                  # the PC testlab run: after the Pi run was judged
+
+
+def test_a_red_pi_lane_starts_no_pc_testlab_run():
+    ctx = _GateCtx(pi="failure")
+    with pytest.raises(cli.Stop):
+        cli.stage_prove(ctx)
+    assert 9 not in [i for i, _, _ in ctx.calls]
+
+
+@pytest.mark.parametrize("left, bound", [(600, 600), (-5, 0)])
+def test_a_gate_wait_never_outlasts_the_prove_job(monkeypatch, left, bound):
+    import types
+    now = {"t": 0.0}
+    monkeypatch.setattr(cli, "time", types.SimpleNamespace(monotonic=lambda: now["t"]))
+
+    class _Slow(_GateCtx):
+        def wait(self, repo, run_id, b, external=None):
+            if int(run_id) == 6:            # the Pi run used the prove job's time up to `left`
+                now["t"] = (300 - 15) * 60 - left   # the prove job's 300 min less the margin
+            return super().wait(repo, run_id, b, external)
+
+    ctx = _Slow(timeouts=(9,))
+    assert cli.stage_prove(ctx) == 0
+    assert dict(ctx.waited).get(9) == bound
+    assert f"{X86}: did not finish within {round(bound / 60)} min" in _notes(ctx)
+
+
+def test_the_prove_ceiling_is_the_prove_jobs_own_timeout():
+    import re
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1]
+            / ".github" / "workflows" / "release.yml").read_text()
+    jobs = re.split(r"\n  (?=[a-z][a-z-]*:\n)", text)
+    prove = next(j for j in jobs if j.startswith("prove:"))
+    minutes = int(re.search(r"\n    timeout-minutes: (\d+)", prove)[1])
+    assert minutes * 60 == getattr(cli, "PROVE_JOB_S", None)
+
+
+@pytest.mark.parametrize("unreadable", [{9: "jobs"}, {8: "wait"}])
+def test_unreadable_pc_evidence_withholds_the_pc_image_and_never_ends_prove(unreadable):
+    ctx = _GateCtx(unreadable=unreadable, flag_issue=True)
+    assert cli.stage_prove(ctx) == 0
+    assert getattr(ctx.att, "withheld", None) == ["pc-headless"]
+    assert "evidence unreadable: GET /actions/runs/" in _notes(ctx)
+    if 8 in unreadable:
+        assert ctx.closed == []             # an unread install-pc run closes no Ubuntu issue

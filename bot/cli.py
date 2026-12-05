@@ -73,6 +73,33 @@ BOT_URL = "https://github.com/" + BOT
 REQUIRED_CI = ("test (3.11)", "test (3.12)", "test (3.13)", "pin-validation", "meshcore-host")
 REQUIRED_TESTLAB = ("testlab", "release-verify", "slow-build")
 
+# Per-image gates. They never enter the release verdict: a red gate withholds its image only.
+INSTALL_PC_WORKFLOW = "install-pc.yml"
+PC_VERIFY_INPUT = "pc_verify"
+# The runs a release starts only to gate an image: run key -> (repo, workflow, dispatch inputs).
+GATE_RUNS = {"install-pc": (LHPC, INSTALL_PC_WORKFLOW, {}),
+             "testlab-pc": (LHPC, TESTLAB_WORKFLOW, {PC_VERIFY_INPUT: "true"})}
+# Per image: the (run key, job) pairs that must be green on the candidate. The Pi images are
+# gated by the release gate itself (REQUIRED_CI + REQUIRED_TESTLAB), so they need no entry.
+IMAGE_GATES = {"pc-headless": (("install-pc", "doc-run (debian13)"),
+                               ("testlab-pc", "release-verify-x86"))}
+# Read and reported as a degraded issue, never gating.
+FLAG_JOBS = (("install-pc", "doc-run (ubuntu2604)"),)
+# False: the PC testlab run starts only after a green Pi verdict (one testlab run at a time).
+# True starts it beside the Pi run.
+PC_PARALLEL = False
+# The PC testlab run's own wait when it runs after the Pi run. No PC proof run has been timed
+# yet; the estimate is 60-80 min, so 120 min leaves room for a runner queue.
+PC_RUN_WAIT = 120 * 60
+# The wait for a gate run that started together with the Pi run (install-pc, 15-17 min, and
+# the PC testlab run when PC_PARALLEL): it is done before the Pi run; this absorbs a queue.
+IMAGE_GATE_WAIT = 20 * 60
+# The prove job's own ceiling (release.yml `prove: timeout-minutes`; a test reads the file) and
+# what it needs outside stage_prove's waits (job set-up before, verdict and saves after). A gate
+# wait never outlasts the prove job: one cut short withholds its image, never kills the stage.
+PROVE_JOB_S = 300 * 60
+PROVE_MARGIN_S = 15 * 60
+
 # LHPC CI's wait is NOT a constant here: it is read from the candidate's own ci.yml (`ci_bound`).
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
 BOUNDS = {"binary": 190 * 60, "testlab": 280 * 60, "image": 330 * 60,
@@ -1538,12 +1565,15 @@ def stage_prove(ctx: Ctx) -> int:
     this attempt started, to that run's attempt number, and to the candidate commit — and the
     lane's own JUnit is read for the cases it must have run.
     """
+    started = time.monotonic()
     number, att = ctx.find_attempt(ctx.attempt_id)
     if not att:
         raise Stop("prove", "this run has no attempt record.", "Re-run from the start.")
     testlab = ctx.gh.dispatch(LHPC, TESTLAB_WORKFLOW, att.branch, {"release_verify": "true"})
     att.runs["testlab"] = ctx.record_run(LHPC, testlab)
     ctx.save_attempt(number, att)
+    refused = _dispatch_gate_runs(ctx, att, number,
+                                  ["install-pc"] + (["testlab-pc"] if PC_PARALLEL else []))
 
     problems, lane_only, junit = prove_verdict(ctx, att, number)
 
@@ -1563,10 +1593,100 @@ def stage_prove(ctx: Ctx) -> int:
                    + "\n".join(f"- {p}" for p in problems),
                    "Recovery restores whatever this attempt published and deletes the candidate "
                    "branch; nothing was released.",
-                   detail=_red_runs(ctx, att.runs))
+                   # The verdict's runs only: an image gate run is never a cause of this stop.
+                   detail=_red_runs(ctx, {k: att.runs[k] for k in ("ci", "testlab")
+                                          if k in att.runs}))
     ctx.summary(f"every required job succeeded on `{att.candidate_sha[:9]}`, and the release "
                 f"lane ran its cases.")
+
+    if not PC_PARALLEL:
+        refused |= _dispatch_gate_runs(ctx, att, number, ["testlab-pc"])
+    withheld, seen, examined = image_gate_verdict(ctx, att, number, refused, started)
+    att.withheld = sorted(withheld)
+    att.notes += [f"image {v} withheld: " + "; ".join(withheld[v]) for v in att.withheld]
+    # The image stage runs in another job and reads `withheld` from the saved record.
+    ctx.save_attempt(number, att)
+    _degraded(ctx, "image-gate", seen, examined)
+    ctx.summary("\n" + ("\n".join(f"image {v} withheld: " + "; ".join(withheld[v])
+                                  for v in att.withheld)
+                        if att.withheld else "every image gate is green."))
     return 0
+
+
+def _dispatch_gate_runs(ctx: Ctx, att: Attempt, number: int, keys: list) -> dict:
+    """Start the named GATE_RUNS on the candidate branch, each recorded before anything waits.
+    A refused dispatch stops nothing: `{key: reason}` comes back, and the images that run gates
+    are withheld for that reason."""
+    refused = {}
+    for key in keys:
+        repo, workflow, inputs = GATE_RUNS[key]
+        try:
+            run_id = ctx.gh.dispatch(repo, workflow, att.branch, dict(inputs))
+        except GitHubError as exc:
+            refused[key] = f"dispatch refused: {exc}"
+            continue
+        att.runs[key] = ctx.record_run(repo, run_id)
+        ctx.save_attempt(number, att)
+    return refused
+
+
+def _gate_bound(own: float, started: float) -> float:
+    """A gate wait's bound: its own, cut to what the prove job has left (never below zero)."""
+    left = PROVE_JOB_S - PROVE_MARGIN_S - (time.monotonic() - started)
+    return max(0.0, min(own, left))
+
+
+def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
+                       started: float) -> tuple:
+    """`(withheld, seen, examined)` for the image gates, after a green release verdict.
+
+    A gate job is green only when it succeeded on the candidate, in the run attempt recorded.
+    Anything else withholds its image with a reason: red, skipped, missing, another commit or
+    attempt, a run that did not finish, a refused dispatch, evidence that could not be read.
+    `withheld`: image -> reasons. `seen` / `examined` feed the `image-gate` degraded issue and
+    come only from runs whose jobs were read: a run nobody read reports and closes nothing."""
+    own = {"install-pc": IMAGE_GATE_WAIT,
+           "testlab-pc": IMAGE_GATE_WAIT if PC_PARALLEL else PC_RUN_WAIT}
+    why, seen, examined = {}, {}, set()     # why: (run key, job) -> why it is not green
+    for key in GATE_RUNS:
+        names = [j for gates in IMAGE_GATES.values() for k, j in gates if k == key]
+        flags = [j for k, j in FLAG_JOBS if k == key]
+        rec = att.runs.get(key)
+        if key in refused or not rec:
+            why.update({(key, j): refused.get(key, "never dispatched") for j in names})
+            continue
+        bound = _gate_bound(own[key], started)
+        try:
+            run = _wait(ctx, rec, bound, att, number)
+            if run.get("timed_out"):
+                why.update({(key, j): f"did not finish within {round(bound / 60)} min"
+                            for j in names})
+                continue
+            jobs = {j.get("name"): j for j in ctx.gh.jobs(rec["repo"], int(rec["id"]),
+                                                          rec.get("attempt", 1))}
+        except GitHubError as exc:
+            why.update({(key, j): f"evidence unreadable: {exc}" for j in names})
+            continue
+        for name in names + flags:
+            examined.add(name)
+            job = jobs.get(name)
+            if job is None:
+                bad = "no such job in the run"
+            elif job.get("head_sha") != att.candidate_sha:
+                bad = f"ran on {str(job.get('head_sha'))[:9]}, not the candidate"
+            elif run.get("run_attempt", 1) != rec.get("attempt", 1):
+                bad = (f"run attempt {run.get('run_attempt')} is not the recorded "
+                       f"{rec.get('attempt', 1)}")
+            elif job.get("conclusion") != "success":
+                bad = job.get("conclusion") or "not finished"
+            else:
+                continue
+            why[(key, name)] = bad
+            seen[name] = (f"{bad}; its image is withheld" if name in names
+                          else f"{bad} (reported only, gates nothing)")
+    withheld = {image: [f"{j}: {why[(k, j)]}" for k, j in gates if (k, j) in why]
+                for image, gates in IMAGE_GATES.items()}
+    return {i: r for i, r in withheld.items() if r}, seen, examined
 
 
 def _red_runs(ctx: Ctx, runs: dict) -> str:

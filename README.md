@@ -86,7 +86,7 @@ proved.
 |---|---|---|
 | plan | pushes a candidate branch | no access, an unresolved earlier attempt, a policy gap, an upstream fault, nothing moved, a moved component whose new commit requires what its LHPC constraints file does not allow (resolved with pip on Python 3.13; the stop names the requirement and the pin when that pair can be proven, otherwise it carries pip's diagnostics; the bot never edits a constraints file), or LHPC's `requirements.lock` that is not what its pyproject resolves to on Python 3.13 (compared by content: name, version, marker, hashes; the bot never writes the lock) |
 | build | publishes the candidate binaries: each moved stack once per target it already has in `index-v3.json` (the Pi's and every PC target), the targets side by side | the Pi's build, its smoke test or its clean-runtime test; a PC target's failure is noted and flagged, never a stop |
-| prove | nothing | any required job on the candidate that is not `success`, or any release-lane case the candidate requires by name that did not pass — missing and skipped included |
+| prove | nothing; it also starts the PC image's gate runs (`install-pc.yml`, and the test lab with `pc_verify` once the release lane is green), and a gate job that is not `success` on the candidate marks the PC image withheld in the attempt issue, never a stop | any required job on the candidate that is not `success`, or any release-lane case the candidate requires by name that did not pass — missing and skipped included |
 | release | `main` and its tag, in ONE atomic push; the candidate branch is removed | `main` moved meanwhile, or the tag exists |
 | integrate | fast-forwards `dev`, or opens a pull request | nothing: its failure never unmakes the release |
 | image | tags `loraham-images`, waits for both variants | a red build, a draft release, missing evidence, or a tag that no longer names this release's controller |
@@ -135,7 +135,9 @@ the channel's typed message and offered the source build. Installed boxes are un
   source skipped as unreachable (`degraded source: <key>`), or a test-lab gate left unproven by an
   external outage (`degraded gate: <job>`, closed only by a run in which that job succeeded), or
   a web-client channel the `web` stage could not keep current (`degraded web: <key>`), or a PC
-  target's binary the `build` stage could not publish (`degraded binary: <stack>@<target>`) —
+  target's binary the `build` stage could not publish (`degraded binary: <stack>@<target>`), or a PC
+  image gate job that was read and is not green (`degraded image-gate: <job>`; the Ubuntu install
+  job `doc-run (ubuntu2604)` is reported this way and gates nothing) —
   opened at the first run that sees it,
   commented by every later one, titled `PERSISTENT …` from the third, and closed by the first run
   that no longer sees it. It holds, freezes and blocks nothing.

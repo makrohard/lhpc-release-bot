@@ -104,6 +104,8 @@ class Attempt:
     # The binaries index this attempt's builds publish into, as the candidate's manifest names
     # it. A record written before index-v3.json existed has none: it published into index.json.
     binary_index: str = "index.json"
+    # The image variants this attempt's gates withheld; the image stage leaves them out.
+    withheld: list = field(default_factory=list)
 
     @property
     def rehearsal(self) -> bool:
