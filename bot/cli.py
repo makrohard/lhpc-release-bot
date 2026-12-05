@@ -1017,7 +1017,8 @@ def rehearsal_publish_refusal(att: Attempt, need) -> str:
 
 
 def stage_build(ctx: Ctx) -> int:
-    """Publish ONE candidate binary — the first change to the world outside this bot.
+    """Publish ONE stack's candidate binaries, one per target it has — the first change to the
+    world outside this bot.
 
     One stack per job: each has its own time bound, and a failure names exactly one entry. The
     entry this attempt owns is taken from the child's OWN validated fragment, never from
@@ -1038,38 +1039,62 @@ def stage_build(ctx: Ctx) -> int:
         raise Stop("build", f"attempt {att.run_id} was planned from `{att.base_ref}`, not `main`.",
                    "A rehearsal never publishes a binary. Nothing was dispatched.")
 
+    v3 = att.binary_index == "index-v3.json"
     if not att.index_snapshot:
         live = _live_index(ctx, att.binary_index)
-        if att.binary_index == "index-v3.json":
+        if v3:
             # Kept as keys: the whole history in the issue body grew towards GitHub's 65,536-
             # character cap. Recovery compares keys; there is no v3 rollback that needs entries.
-            live = dict(live, stacks={s: [entry_key(e) for e in h]
-                                      for s, h in (live.get("stacks") or {}).items()})
+            # Keyed per unit, from the full entries: a key no longer names its target.
+            live = dict(live, stacks={u: [entry_key(e) for e in h]
+                                      for u, h in unit_view(live.get("stacks") or {}).items()})
         att.index_snapshot = live
-    # Recorded BEFORE the dispatch: a dispatch whose reply is lost has still started a writer,
-    # and recovery must know a publish may exist for this stack.
-    if stack not in att.dispatched:
-        att.dispatched.append(stack)
+    # Every target the stack already has, from the snapshot: a re-run of this job builds the same
+    # set. index.json has one entry per stack: the Pi's.
+    units = units_of(stack, att.index_snapshot.get("stacks") or {}) if v3 else [stack]
     att.state = "mutated"
-    ctx.save_attempt(number, att)
-
-    if f"binary:{stack}" not in att.runs:
-        # One publish per stack per attempt: a re-run of this stage waits on the recorded run
-        # instead of starting a second writer, which recovery could not tell from the first.
-        att.runs[f"binary:{stack}"] = ctx.record_run(BIN, ctx.gh.dispatch(
-            BIN, BUILD_WORKFLOW, "main", {"stack": stack, "source_commit": "",
-                                          "lhpc_ref": att.candidate_sha, "smoke_test": "true"}))
+    for unit in units:
+        # Recorded BEFORE the dispatch: a dispatch whose reply is lost has still started a
+        # writer, and recovery must know a publish may exist for this unit.
+        if unit not in att.dispatched:
+            att.dispatched.append(unit)
         ctx.save_attempt(number, att)
-    run_id = int(att.runs[f"binary:{stack}"]["id"])
-    run = _wait(ctx, att.runs[f"binary:{stack}"], BOUNDS["binary"], att, number)
+        if f"binary:{unit}" not in att.runs:
+            # One publish per unit per attempt: a re-run of this stage waits on the recorded run
+            # instead of starting a second writer, which recovery could not tell from the first.
+            name, target = split_unit(unit)
+            att.runs[f"binary:{unit}"] = ctx.record_run(BIN, ctx.gh.dispatch(
+                BIN, BUILD_WORKFLOW, "main", {"stack": name, "source_commit": "",
+                                              "lhpc_ref": att.candidate_sha, "smoke_test": "true",
+                                              "target": target}))
+            ctx.save_attempt(number, att)
 
-    entry = _candidate_entry(ctx, att.runs[f"binary:{stack}"], stack, att.candidate_sha)
-    if entry:
-        att.published[stack] = entry
-        ctx.save_attempt(number, att)
+    # The targets build side by side (lhpc-binaries groups builds per stack and target), so
+    # they share ONE bound: the job's ceiling holds however many targets a stack has. Every
+    # unit is waited for and claimed before any is judged, so a stop at one never leaves a
+    # finished sibling unclaimed for recovery to puzzle over.
+    deadline = time.monotonic() + BOUNDS["binary"]
+    runs, entries = {}, {}
+    for unit in units:
+        rec = att.runs[f"binary:{unit}"]
+        runs[unit] = _wait(ctx, rec, max(0.0, deadline - time.monotonic()), att, number)
+        entries[unit] = _candidate_entry(ctx, rec, unit, att.candidate_sha)
+        if entries[unit]:
+            att.published[unit] = entries[unit]
+            ctx.save_attempt(number, att)
 
+    for unit in units:
+        _judge_build(ctx, att, number, unit, runs[unit], entries[unit], v3)
+    return 0
+
+
+def _judge_build(ctx: Ctx, att: Attempt, number: int, unit: str, run: dict, entry, v3: bool):
+    """One unit's build: it finished, it is green, its fragment is claimable, and its entry is
+    the live one. Stops otherwise."""
+    rec = att.runs[f"binary:{unit}"]
+    run_id = int(rec["id"])
     if run.get("timed_out"):
-        raise Stop("build", f"the {stack} binary build did not finish within its bound.",
+        raise Stop("build", f"the {unit} binary build did not finish within its bound.",
                    "Recovery settles the run before deciding anything; the attempt stays open "
                    "until it can.", detail=run.get("html_url", ""))
     if run.get("conclusion") != "success":
@@ -1077,33 +1102,31 @@ def stage_build(ctx: Ctx) -> int:
         # runner, the network, or a cancellation. It attributes only when the build ITSELF says
         # the recipe broke — the same marker the release lane emits, written by the builder at
         # its own compile step and read here, bound to this stack, this run and this candidate.
-        att.regression = _builder_regression(ctx, stack, run_id, run, att)
+        att.regression = _builder_regression(ctx, split_unit(unit)[0], run_id, run, att)
         if att.regression:
-            att.evidence = (f"binary build run {run_id} for {stack} on "
+            att.evidence = (f"binary build run {run_id} for {unit} on "
                             f"{att.candidate_sha[:9]}")
             ctx.save_attempt(number, att)
         # The failing gate (the builder's compile, its smoke boot, …) is named by the job and its
         # last log lines — what a firmware or runner move failed on, without opening the run.
-        raise Stop("build", f"the {stack} binary build did not succeed "
+        raise Stop("build", f"the {unit} binary build did not succeed "
                    f"({run.get('conclusion')}).",
                    "Recovery restores the index for whatever this attempt published; nothing "
                    "was released.",
-                   detail=_red_runs(ctx, {f"binary:{stack}": att.runs[f"binary:{stack}"]})
-                   or run.get("html_url", ""))
+                   detail=_red_runs(ctx, {f"binary:{unit}": rec}) or run.get("html_url", ""))
     if not entry:
-        raise Stop("build", f"the {stack} build reported success but published no fragment this "
+        raise Stop("build", f"the {unit} build reported success but published no fragment this "
                    f"attempt can claim.",
                    "Nothing was released. Inspect the publish job before re-running.",
                    detail=run.get("html_url", ""))
     live = _live_index(ctx, att.binary_index).get("stacks", {})
-    if not (published_first(live, stack, entry) if att.binary_index == "index-v3.json"
-            else _canon(live.get(stack)) == _canon(entry)):
-        raise Stop("build", f"the {stack} entry this build produced is not the live one — "
+    if not (published_first(unit_view(live), unit, entry) if v3
+            else _canon(live.get(unit)) == _canon(entry)):
+        raise Stop("build", f"the {unit} entry this build produced is not the live one — "
                    f"somebody published in between.",
                    "Nothing was released. Recovery will report the conflict rather than "
                    "overwrite another publisher's entry.", detail=run.get("html_url", ""))
-    ctx.summary(f"published {stack}: {entry.get('sha256', '?')[:12]}")
-    return 0
+    ctx.summary(f"published {unit}: {entry.get('sha256', '?')[:12]}")
 
 
 def edit_manifest(text: str, moved, web_digest) -> str:
@@ -1181,6 +1204,42 @@ def reconcile(dispatched, ours: dict, live: dict, snapshot: dict) -> tuple:
         else:
             conflicts.append(stack)
     return restore, noop, conflicts
+
+
+# A publish UNIT is one stack built for one target. The Pi's unit keeps the bare stack name, so
+# a record written before targets existed, and the index.json path, mean what they always meant.
+PI_TARGET = "aarch64-trixie"
+
+
+def unit_id(stack: str, target: str) -> str:
+    return stack if target == PI_TARGET else f"{stack}@{target}"
+
+
+def split_unit(unit: str) -> tuple:
+    """`(stack, target)` of a unit id: the one place a unit becomes a stack-level name."""
+    stack, _, target = unit.partition("@")
+    return stack, target or PI_TARGET
+
+
+def unit_view(stacks: dict) -> dict:
+    """index-v3 `stacks` keyed by unit: each unit's history is its stack's entries of that
+    target, in index order. Every published entry names its target; a key list (`entry_key`
+    drops the target) or an entry without one cannot be placed and is refused, so it can never
+    pass for the Pi's."""
+    view = {}
+    for stack, history in stacks.items():
+        for e in history or []:
+            if not isinstance(e, dict) or not e.get("target"):
+                raise Unreadable(f"an index-v3 entry of {stack} names no target")
+            view.setdefault(unit_id(stack, e["target"]), []).append(e)
+    return view
+
+
+def units_of(stack: str, view: dict) -> list:
+    """The units a moved `stack` is built for: the Pi's, and every other target the stack's
+    history already carries. A stack's first entry for a new target comes from its own lane,
+    never from this bot."""
+    return [stack] + sorted(u for u in view if u != stack and split_unit(u)[0] == stack)
 
 
 def composition(e: dict) -> tuple:
@@ -1271,15 +1330,16 @@ def reconcile_v3(dispatched, ours: dict, live: dict, snapshot: dict) -> tuple:
 ARTIFACT_NAME = re.compile(r"(?P<stack>[a-z0-9-]+)-(?P<sha>[0-9a-f]{64})\.tar\.zst\Z")
 
 
-def entry_from_fragment(raw, stack: str, candidate_sha: str):
+def entry_from_fragment(raw, stack: str, candidate_sha: str, target: str = PI_TARGET):
     """The index entry a build claims to have published, or `None`.
 
     The fragment comes out of the build container, which is the least trusted thing this bot
     reads: it later becomes the expectation a rollback is judged against, so a fragment that is
     merely well-formed JSON is not enough. It must name THIS stack (present, never defaulted —
     a missing key used to pass as the stack we hoped for), carry a content-addressed filename
-    that agrees with its own digest, and say it was built from THIS candidate. Anything else is
-    a build whose output this attempt cannot claim.
+    that agrees with its own digest, say it was built from THIS candidate, and for THIS target
+    (the publisher binds it to the dispatched one; a fragment of another target is another
+    unit's). Anything else is a build whose output this attempt cannot claim.
     """
     try:
         frag = json.loads(raw) if raw else None
@@ -1293,6 +1353,8 @@ def entry_from_fragment(raw, stack: str, candidate_sha: str):
     if not name or name["stack"] != stack or name["sha"] != frag.get("sha256"):
         return None
     if frag.get("lhpc_commit") != candidate_sha:
+        return None
+    if frag.get("target") != target:
         return None
     frag["url"] = ("https://github.com/" + BIN + "/releases/download/binaries/"
                    + frag["filename"])
@@ -1360,14 +1422,15 @@ def _evidence_field(text: str, field: str) -> str:
     return ""
 
 
-def _candidate_entry(ctx: Ctx, rec: dict, stack: str, candidate_sha: str):
+def _candidate_entry(ctx: Ctx, rec: dict, unit: str, candidate_sha: str):
     """`entry_from_fragment` on the build job's own artifact, from the recorded attempt — the
-    fetch, nothing more."""
+    fetch, nothing more. `unit` is a unit id; the artifact and the fragment name its stack."""
     run_id = int(rec["id"])
+    stack, target = split_unit(unit)
     return entry_from_fragment(
         ctx.gh.artifact_member(BIN, run_id, f"out-{stack}-{run_id}", ".frag.json",
                                rec.get("attempt", 1)),
-        stack, candidate_sha)
+        stack, candidate_sha, target)
 
 
 def _live_index(ctx: Ctx, name: str) -> dict:
@@ -2290,11 +2353,17 @@ def _withdraw_unproven(ctx: Ctx, number: int, att: Attempt, live: dict) -> dict:
             "cannot be told from somebody else's.",
             "Nothing was withdrawn. The attempt stays open; withdraw the entry by hand "
             "(rollback-binary, mode withdraw-v3) or keep it, then settle the attempt."))
-    keys = {s: [entry_key(e)] for s, (e, _) in owned.items() if e}
+    keys = {u: [entry_key(e)] for u, (e, _) in owned.items() if e}
     if not keys:
         return live
+    # rollback-binary names STACKS, each with the list of its keys to remove: a stack's units
+    # (one per target) go into that stack's one list.
+    by_stack = {}
+    for unit, k in sorted(keys.items()):
+        by_stack.setdefault(split_unit(unit)[0], []).extend(k)
     rb = ctx.gh.dispatch(BIN, "rollback.yml", "main", {
-        "stacks": ",".join(sorted(keys)), "mode": "withdraw-v3", "keys_json": json.dumps(keys)})
+        "stacks": ",".join(sorted(by_stack)), "mode": "withdraw-v3",
+        "keys_json": json.dumps(by_stack)})
     att.runs["rollback"] = ctx.record_run(BIN, rb)          # recorded BEFORE the wait
     ctx.save_attempt(number, att)
     run = ctx.gh.wait(BIN, rb, BOUNDS["settle"], poll_s=15, rerun=False)
@@ -2304,8 +2373,8 @@ def _withdraw_unproven(ctx: Ctx, number: int, att: Attempt, live: dict) -> dict:
             "recover", "this attempt's unproven binaries could not be withdrawn from "
             "index-v3.json.", "The attempt stays open and blocks new releases. Inspect the "
             "rollback run, then re-run `recover`.", detail=run.get("html_url", "")), run=run)
-    live = _live_index(ctx, att.binary_index).get("stacks", {})
-    still = sorted(s for s, k in keys.items() if k[0] in [entry_key(e) for e in live.get(s) or []])
+    live = unit_view(_live_index(ctx, att.binary_index).get("stacks", {}))
+    still = sorted(u for u, k in keys.items() if k[0] in [entry_key(e) for e in live.get(u) or []])
     if still:
         raise _recover_stop(ctx, number, att, (
             "withdrawal reported success but the index still holds " + ", ".join(still)), Stop(
@@ -2401,18 +2470,20 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
 
     # ---- reconcile every stack a publish was STARTED for --------------------------------
     live = _live_index(ctx, att.binary_index).get("stacks", {})
+    if att.binary_index == "index-v3.json":
+        live = unit_view(live)          # keyed like `dispatched`, `published` and the snapshot
     snapshot = (att.index_snapshot or {}).get("stacks", {})
-    for stack in att.dispatched:
-        if stack not in att.published:
+    for unit in att.dispatched:
+        if unit not in att.published:
             # A dispatch whose outcome was never recorded: ask its artifact once more before
             # concluding anything about it. What comes back is WRITTEN DOWN — the rollback is
             # judged against `published`, so an entry known only to this loop would reach the
             # child as no expectation at all, and the child would overwrite whatever it found.
-            rec = att.runs.get(f"binary:{stack}")
-            entry = (_candidate_entry(ctx, rec, stack, att.candidate_sha)
+            rec = att.runs.get(f"binary:{unit}")
+            entry = (_candidate_entry(ctx, rec, unit, att.candidate_sha)
                      if rec else None)
             if entry:
-                att.published[stack] = entry
+                att.published[unit] = entry
                 ctx.save_attempt(number, att)
     ours = dict(att.published)
     if att.binary_index == "index-v3.json":

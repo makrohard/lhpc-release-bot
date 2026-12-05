@@ -16,7 +16,8 @@ CAND = "c" * 40
 
 def entry(sha="a", lhpc="1"):
     return {"filename": f"meshtastic-{sha * 8}.tar.zst", "sha256": sha * 64,
-            "lhpc_commit": lhpc * 40, "components": {"meshtastic": "b" * 40}}
+            "lhpc_commit": lhpc * 40, "components": {"meshtastic": "b" * 40},
+            "target": "aarch64-trixie"}
 
 
 OLD, MINE, FOREIGN = entry("8"), entry("6", "2"), entry("f", "9")
@@ -358,7 +359,8 @@ def test_several_moves_are_folded_into_one_rebuild_set():
 # ------------------------------------------------- what a build's own fragment must prove
 
 FRAG = {"filename": f"meshtastic-{'a' * 64}.tar.zst", "sha256": "a" * 64,
-        "lhpc_commit": CAND, "components": {"meshtastic": "b" * 40}, "stack": "meshtastic"}
+        "lhpc_commit": CAND, "components": {"meshtastic": "b" * 40}, "stack": "meshtastic",
+        "target": "aarch64-trixie"}       # the builder always writes it (lib-build.sh)
 
 
 def _frag(**over):
@@ -386,6 +388,8 @@ def _frag_without(key: str) -> str:
     (_frag(filename=f"meshcom-{'a' * 64}.tar.zst"), "names another stack in its filename"),
     (_frag(sha256="b" * 64), "disagrees with its own filename"),
     (_frag(lhpc_commit="9" * 40), "was built from another candidate"),
+    (_frag(target="amd64-trixie"), "was built for another target (another unit's)"),
+    (_frag_without("target"), "does not name a target at all"),
 ])
 def test_a_fragment_this_attempt_cannot_claim_is_refused(body, why):
     """It comes out of the build container and later becomes the expectation a rollback is
@@ -624,6 +628,56 @@ def test_an_unproven_attempt_withdraws_its_own_entry_and_closes():
     assert ctx.index["stacks"]["meshtastic"] == [old]
     assert ctx.att.runs["rollback"]["id"] == 900 and ctx.att.state == "restored"
     assert ctx.closed == ["closed"]
+
+
+class _TargetsRecoverCtx(_RecoverCtx):
+    """The same recovery, for a stack built for the Pi and one PC target: the Pi's build (run 777)
+    went red with no fragment, the PC build (run 778) published and was never claimed (the build
+    job stopped first, or its checkpoint was lost)."""
+
+    def __init__(self, *, live, snapshot_by_unit, pc_frag):
+        super().__init__(fragment=None, live=[], snapshot=[])
+        from bot import cli
+        self.pc_frag = pc_frag
+        self.index = {"schema": 3, "stacks": {"meshtastic": list(live)}}
+        self.att.dispatched = ["meshtastic", "meshtastic@amd64-trixie"]
+        self.att.index_snapshot = {"schema": 3, "stacks": {
+            u: [cli.entry_key(e) for e in h] for u, h in snapshot_by_unit.items()}}
+        self.att.runs["binary:meshtastic@amd64-trixie"] = dict(BUILD, id=778, repo=cli.BIN)
+
+    def artifact_member(self, repo, run_id, name, member, attempt=1):
+        import json
+        if member == ".frag.json":
+            assert name == f"out-meshtastic-{run_id}", "the artifact is named after the STACK"
+            return json.dumps(self.pc_frag).encode() if int(run_id) == 778 else b""
+        return super().artifact_member(repo, run_id, name, member, attempt)
+
+
+def test_recovery_claims_and_withdraws_an_unclaimed_pc_build_of_an_unproven_attempt():
+    """The PC unit's fragment is claimed through its stack and target, so its live entry is
+    known as this attempt's own: it is withdrawn under its STACK (rollback-binary names stacks),
+    the read-back is judged per target, and nothing is reported as a conflict."""
+    import json
+
+    from bot.cli import BIN, entry_key
+    old_pi, old_pc = v3entry("8"), dict(v3entry("9"), target="amd64-trixie")
+    frag = {"stack": "meshtastic", "filename": f"meshtastic-{'6' * 64}.tar.zst",
+            "sha256": "6" * 64, "lhpc_commit": CAND, "components": {"meshtastic": "2" * 40},
+            "target": "amd64-trixie"}
+    mine = dict({k: v for k, v in frag.items() if k != "stack"},
+                url=f"https://github.com/{BIN}/releases/download/binaries/{frag['filename']}",
+                inputs={"meshtastic": "3" * 64}, published_at="2026-12-05T08:00:00Z",
+                build_run="778.1")
+    ctx = _TargetsRecoverCtx(live=[mine, old_pi, old_pc], pc_frag=frag,
+                             snapshot_by_unit={"meshtastic": [old_pi],
+                                               "meshtastic@amd64-trixie": [old_pc]})
+    assert _recover(ctx) == 0
+    (workflow, inputs), = ctx.dispatches
+    assert inputs["stacks"] == "meshtastic"
+    assert json.loads(inputs["keys_json"]) == {"meshtastic": [entry_key(mine)]}
+    assert ctx.index["stacks"]["meshtastic"] == [old_pi, old_pc]
+    assert ctx.att.published["meshtastic@amd64-trixie"]["sha256"] == mine["sha256"]
+    assert ctx.att.state == "restored"
 
 
 def test_a_proven_attempt_keeps_its_binary():

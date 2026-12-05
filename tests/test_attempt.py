@@ -446,6 +446,169 @@ def test_a_record_built_from_a_full_history_index_stays_small(tmp_path, monkeypa
     assert len(ctx.att.to_body()) < 10_000
 
 
+# ---- every target a stack has: one build per target, judged per target ----
+TARGETS = ("aarch64-trixie", "amd64-trixie", "amd64-resolute")
+
+
+def _target_entry(stack, target, n, own_run=None):
+    """An index-v3 entry of `stack` for `target`, as the publisher writes it; `own_run` makes it
+    the build of that run (its fragment is `_target_frag`)."""
+    from bot import cli
+    entry = {k: v for k, v in _target_frag(stack, target, n).items() if k != "stack"}
+    entry["url"] = f"https://github.com/{cli.BIN}/releases/download/binaries/{entry['filename']}"
+    return dict(entry, inputs={stack: f"{n:064x}"}, published_at="2026-12-05T08:00:00Z",
+                build_run=f"{own_run}.1" if own_run else f"{n}.1")
+
+
+def _target_frag(stack, target, n):
+    sha = f"{n:064x}"
+    return {"stack": stack, "filename": f"{stack}-{sha}.tar.zst", "sha256": sha,
+            "lhpc_commit": CAND, "components": {stack: f"{n:040x}"}, "target": target}
+
+
+class _TargetsCtx:
+    """`stage_build` on index-v3 with a stack built for several targets. The build of the n-th
+    dispatched target is run 700 + n; `red` holds the run ids whose build fails, `unclaimed` the
+    run ids whose fragment cannot be read. `log` is what happened, in order."""
+
+    attempt_id = ""
+    run_id = "500"
+    run_url = "https://example.invalid/run/500"
+
+    def __init__(self, stack, index, red=(), unclaimed=()):
+        self.gh = self.bot_gh = self
+        self.stack, self.index, self.red, self.unclaimed = stack, index, set(red), set(unclaimed)
+        self.log, self.summaries, self.frags = [], [], {}
+        self.att = Attempt(run_id="500", state="prepared", version="0.3.7", base_sha="b" * 40,
+                           candidate_sha=CAND, branch="pins/0.3.7-500",
+                           binary_index="index-v3.json")
+
+    # --- Ctx
+    def find_attempt(self, wanted=""):
+        return 5, self.att
+
+    def save_attempt(self, number, att):
+        self.log.append(("save", list(att.dispatched), sorted(att.runs)))
+
+    def record_run(self, repo, run_id):
+        return {"repo": repo, "id": int(run_id), "workflow": 9, "attempt": 1, "sha": CAND}
+
+    def summary(self, text):
+        self.summaries.append(text)
+
+    # --- Gh
+    def release_asset(self, repo, tag, name):
+        import json
+        return json.dumps(self.index).encode()
+
+    def dispatch(self, repo, workflow, ref, inputs=None):
+        run_id = 700 + sum(1 for e in self.log if e[0] == "dispatch")
+        target = inputs.get("target")     # no target = the builder's default, the Pi's
+        self.log.append(("dispatch", inputs["stack"], target))
+        self.frags[run_id] = (inputs["stack"], target or "aarch64-trixie")
+        return run_id
+
+    def wait(self, repo, run_id, bound):
+        self.log.append(("wait", int(run_id), bound))
+        return {"conclusion": "failure" if int(run_id) in self.red else "success",
+                "workflow_id": 9, "run_attempt": 1, "head_sha": "d" * 40,
+                "html_url": f"https://example.invalid/build/{run_id}"}
+
+    def artifact_member(self, repo, run_id, name, suffix, attempt=1):
+        import json
+        if suffix != ".frag.json" or int(run_id) in self.unclaimed:
+            return b""
+        stack, target = self.frags[int(run_id)]
+        assert name == f"out-{stack}-{run_id}", "the artifact is named after the STACK"
+        return json.dumps(_target_frag(stack, target, int(run_id))).encode()
+
+    def failing_jobs(self, repo, run_id, attempt, lines=20):
+        return [("build", f"https://example.invalid/job/{run_id}", "E   compile failed")]
+
+
+def _meshcom_index():
+    """meshcom on three targets; its NEWEST entry is a PC one (as daemon's is in the live index),
+    and the published builds of runs 700-702 lead their own target."""
+    old = [_target_entry("meshcom", t, 100 + i) for i, t in enumerate(TARGETS)]
+    own = {t: _target_entry("meshcom", t, 700 + i, own_run=700 + i)
+           for i, t in enumerate(("aarch64-trixie", "amd64-resolute", "amd64-trixie"))}
+    history = [own["amd64-resolute"], own["amd64-trixie"], own["aarch64-trixie"], *old]
+    return {"schema": 3, "stacks": {"meshcom": history,
+                                    "meshtastic": [_target_entry("meshtastic", TARGETS[0], 50)]}}
+
+
+def _build(monkeypatch, ctx, stack):
+    from bot import cli
+    monkeypatch.setenv("BINARY_STACK", stack)
+    return cli.stage_build(ctx)
+
+
+def test_a_stack_is_built_for_every_target_it_has_each_recorded_before_the_next(monkeypatch):
+    """meshcom has Pi and two PC targets: three builds, each with its target, each written down
+    (unit, then its run) before the next is started, and all started before any is waited for.
+    The Pi's unit keeps the bare stack name."""
+    ctx = _TargetsCtx("meshcom", _meshcom_index())
+    assert _build(monkeypatch, ctx, "meshcom") == 0
+    units = ["meshcom", "meshcom@amd64-resolute", "meshcom@amd64-trixie"]
+    assert ctx.att.dispatched == units
+    assert sorted(ctx.att.published) == units
+    assert ctx.log[:3] == [("save", units[:1], []), ("dispatch", "meshcom", "aarch64-trixie"),
+                           ("save", units[:1], ["binary:meshcom"])]
+    for unit, target in zip(units, ("aarch64-trixie", "amd64-resolute", "amd64-trixie"), strict=True):
+        at = ctx.log.index(("dispatch", "meshcom", target))
+        assert unit in ctx.log[at - 1][1], "the unit is saved before its dispatch"
+        assert f"binary:{unit}" in ctx.log[at + 1][2], "its run is saved before the next step"
+    first_wait = next(i for i, e in enumerate(ctx.log) if e[0] == "wait")
+    assert all(e[0] != "dispatch" for e in ctx.log[first_wait:])
+
+
+def test_a_stack_with_only_a_pi_entry_is_built_once_as_before(monkeypatch):
+    """meshtastic has no PC entry yet: one build, recorded under the stack name as every record
+    before targets was (and as the index.json path still is)."""
+    ctx = _TargetsCtx("meshtastic", _meshcom_index())
+    ctx.index["stacks"]["meshtastic"].insert(0, _target_entry("meshtastic", TARGETS[0], 700,
+                                                              own_run=700))
+    assert _build(monkeypatch, ctx, "meshtastic") == 0
+    assert [e for e in ctx.log if e[0] == "dispatch"] == [("dispatch", "meshtastic",
+                                                           "aarch64-trixie")]
+    assert ctx.att.dispatched == ["meshtastic"] and list(ctx.att.runs) == ["binary:meshtastic"]
+
+
+def test_the_targets_of_a_stack_share_one_bound(monkeypatch):
+    """Built side by side, they are waited for against ONE deadline: the second wait gets what
+    is left, so the job's ceiling holds however many targets a stack has."""
+    from bot import cli
+    clock = iter([0.0, 0.0, 3000.0, 6000.0])
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(clock))
+    ctx = _TargetsCtx("meshcom", _meshcom_index())
+    _build(monkeypatch, ctx, "meshcom")
+    bound = cli.BOUNDS["binary"]
+    assert [e[2] for e in ctx.log if e[0] == "wait"] == [bound, bound - 3000, bound - 6000]
+
+
+def test_every_target_is_claimed_before_a_red_one_stops_the_stage(monkeypatch):
+    """The Pi's build is red. The PC builds of the same stack finished and published: they are
+    written into the record before the stop, so recovery knows them as this attempt's."""
+    from bot import cli
+    ctx = _TargetsCtx("meshcom", _meshcom_index(), red={700}, unclaimed={700})
+    with pytest.raises(cli.Stop, match="meshcom binary build did not succeed"):
+        _build(monkeypatch, ctx, "meshcom")
+    assert sorted(ctx.att.published) == ["meshcom@amd64-resolute", "meshcom@amd64-trixie"]
+
+
+def test_an_index_entry_naming_no_target_stops_the_build_before_any_dispatch(monkeypatch):
+    """Every published entry names its target. One that does not cannot be placed in a target's
+    history, and filing it under the Pi's would judge the Pi build against a stranger: the stage
+    refuses before it starts any writer."""
+    from bot.attempt import Unreadable
+    index = _meshcom_index()
+    del index["stacks"]["meshcom"][3]["target"]
+    ctx = _TargetsCtx("meshcom", index)
+    with pytest.raises(Unreadable, match="names no target"):
+        _build(monkeypatch, ctx, "meshcom")
+    assert not [e for e in ctx.log if e[0] == "dispatch"]
+
+
 # ---- P9: a run blocked by an unresolved attempt settles the oldest of them by itself ----
 
 def test_a_plan_blocked_by_open_attempts_names_the_oldest_before_it_stops(tmp_path, monkeypatch):
