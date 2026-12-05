@@ -136,8 +136,8 @@ the channel's typed message and offered the source build. Installed boxes are un
   external outage (`degraded gate: <job>`, closed only by a run in which that job succeeded), or
   a web-client channel the `web` stage could not keep current (`degraded web: <key>`), or a PC
   target's binary the `build` stage could not publish (`degraded binary: <stack>@<target>`), or a PC
-  image gate job that was read and is not green (`degraded image-gate: <job>`; the Ubuntu install
-  job `doc-run (ubuntu2604)` is reported this way and gates nothing) —
+  image gate job that is not green or could not be judged (`degraded image-gate: <job>`; the
+  Ubuntu install job `doc-run (ubuntu2604)` is reported this way and gates nothing) —
   opened at the first run that sees it,
   commented by every later one, titled `PERSISTENT …` from the third, and closed by the first run
   that no longer sees it. It holds, freezes and blocks nothing.

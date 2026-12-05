@@ -1636,6 +1636,19 @@ def _gate_bound(own: float, started: float) -> float:
     return max(0.0, min(own, left))
 
 
+def _gate_job_problem(att: Attempt, rec: dict, run: dict, job: dict | None) -> str:
+    """Why a gate job is not green on this candidate, in the run attempt recorded; "" if it is."""
+    if job is None:
+        return "no such job in the run"
+    if job.get("head_sha") != att.candidate_sha:
+        return f"ran on {str(job.get('head_sha'))[:9]}, not the candidate"
+    if run.get("run_attempt", 1) != rec.get("attempt", 1):
+        return f"run attempt {run.get('run_attempt')} is not the recorded {rec.get('attempt', 1)}"
+    if job.get("conclusion") != "success":
+        return job.get("conclusion") or "not finished"
+    return ""
+
+
 def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
                        started: float) -> tuple:
     """`(withheld, seen, examined)` for the image gates, after a green release verdict.
@@ -1643,8 +1656,9 @@ def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
     A gate job is green only when it succeeded on the candidate, in the run attempt recorded.
     Anything else withholds its image with a reason: red, skipped, missing, another commit or
     attempt, a run that did not finish, a refused dispatch, evidence that could not be read.
-    `withheld`: image -> reasons. `seen` / `examined` feed the `image-gate` degraded issue and
-    come only from runs whose jobs were read: a run nobody read reports and closes nothing."""
+    `withheld`: image -> reasons. `seen` (every job not green, a flag job included) and `examined`
+    feed the `image-gate` degraded issue; only a run whose jobs were read is examined, so a run
+    nobody read closes no issue."""
     own = {"install-pc": IMAGE_GATE_WAIT,
            "testlab-pc": IMAGE_GATE_WAIT if PC_PARALLEL else PC_RUN_WAIT}
     why, seen, examined = {}, {}, set()     # why: (run key, job) -> why it is not green
@@ -1653,37 +1667,25 @@ def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
         flags = [j for k, j in FLAG_JOBS if k == key]
         rec = att.runs.get(key)
         if key in refused or not rec:
-            why.update({(key, j): refused.get(key, "never dispatched") for j in names})
-            continue
-        bound = _gate_bound(own[key], started)
-        try:
-            run = _wait(ctx, rec, bound, att, number)
-            if run.get("timed_out"):
-                why.update({(key, j): f"did not finish within {round(bound / 60)} min"
-                            for j in names})
-                continue
-            jobs = {j.get("name"): j for j in ctx.gh.jobs(rec["repo"], int(rec["id"]),
-                                                          rec.get("attempt", 1))}
-        except GitHubError as exc:
-            why.update({(key, j): f"evidence unreadable: {exc}" for j in names})
-            continue
-        for name in names + flags:
-            examined.add(name)
-            job = jobs.get(name)
-            if job is None:
-                bad = "no such job in the run"
-            elif job.get("head_sha") != att.candidate_sha:
-                bad = f"ran on {str(job.get('head_sha'))[:9]}, not the candidate"
-            elif run.get("run_attempt", 1) != rec.get("attempt", 1):
-                bad = (f"run attempt {run.get('run_attempt')} is not the recorded "
-                       f"{rec.get('attempt', 1)}")
-            elif job.get("conclusion") != "success":
-                bad = job.get("conclusion") or "not finished"
-            else:
-                continue
-            why[(key, name)] = bad
-            seen[name] = (f"{bad}; its image is withheld" if name in names
-                          else f"{bad} (reported only, gates nothing)")
+            bad = dict.fromkeys(names, refused.get(key, "never dispatched"))
+        else:
+            bound = _gate_bound(own[key], started)
+            try:
+                run = _wait(ctx, rec, bound, att, number)
+                if run.get("timed_out"):
+                    bad = dict.fromkeys(names, f"did not finish within {round(bound / 60)} min")
+                else:
+                    jobs = {j.get("name"): j for j in ctx.gh.jobs(rec["repo"], int(rec["id"]),
+                                                                  rec.get("attempt", 1))}
+                    examined.update(names + flags)
+                    bad = {n: b for n in names + flags
+                           if (b := _gate_job_problem(att, rec, run, jobs.get(n)))}
+            except GitHubError as exc:
+                bad = dict.fromkeys(names, f"evidence unreadable: {exc}")
+        for name, problem in bad.items():
+            why[(key, name)] = problem
+            seen[name] = (f"{problem}; its image is withheld" if name in names
+                          else f"{problem} (reported only, gates nothing)")
     withheld = {image: [f"{j}: {why[(k, j)]}" for k, j in gates if (k, j) in why]
                 for image, gates in IMAGE_GATES.items()}
     return {i: r for i, r in withheld.items() if r}, seen, examined

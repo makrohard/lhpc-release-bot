@@ -957,6 +957,8 @@ def test_a_red_pc_gate_withholds_the_pc_image_and_releases_the_rest():
     assert f"image pc-headless withheld: {DEBIAN}: failure; {X86}: failure" in _notes(ctx)
     assert any("image pc-headless withheld" in s for s in ctx.summaries)
     assert getattr(Attempt.from_body(ctx.bodies[-1]), "withheld", None) == ["pc-headless"]
+    assert {f"issue: degraded image-gate: {DEBIAN}", f"issue: degraded image-gate: {X86}"} <= set(
+        ctx.summaries)
 
 
 def test_green_pc_gates_withhold_nothing_and_a_red_ubuntu_run_is_only_reported():
@@ -981,6 +983,7 @@ def test_a_debian_job_that_is_not_green_on_this_candidate_withholds_the_pc_image
     assert cli.stage_prove(ctx) == 0
     assert getattr(ctx.att, "withheld", None) == ["pc-headless"]
     assert f"image pc-headless withheld: {reason}" in _notes(ctx)
+    assert f"issue: degraded image-gate: {DEBIAN}" in ctx.summaries
 
 
 def test_a_refused_pc_dispatch_withholds_the_pc_image_and_stops_nothing():
@@ -989,6 +992,7 @@ def test_a_refused_pc_dispatch_withholds_the_pc_image_and_stops_nothing():
     assert getattr(ctx.att, "withheld", None) == ["pc-headless"]
     assert f"{X86}: dispatch refused: POST testlab.yml dispatches -> 422" in _notes(ctx)
     assert "testlab-pc" not in ctx.att.runs
+    assert f"issue: degraded image-gate: {X86}" in ctx.summaries
 
 
 def test_a_green_install_pc_run_never_masks_a_red_pi_lane():
@@ -1055,5 +1059,12 @@ def test_unreadable_pc_evidence_withholds_the_pc_image_and_never_ends_prove(unre
     assert cli.stage_prove(ctx) == 0
     assert getattr(ctx.att, "withheld", None) == ["pc-headless"]
     assert "evidence unreadable: GET /actions/runs/" in _notes(ctx)
+    assert f"issue: degraded image-gate: {X86 if 9 in unreadable else DEBIAN}" in ctx.summaries
     if 8 in unreadable:
         assert ctx.closed == []             # an unread install-pc run closes no Ubuntu issue
+
+
+def test_a_green_ubuntu_job_read_on_the_candidate_closes_its_issue():
+    ctx = _GateCtx(flag_issue=True)
+    assert cli.stage_prove(ctx) == 0
+    assert ctx.closed == [4]
