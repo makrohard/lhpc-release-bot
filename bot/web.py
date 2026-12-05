@@ -12,6 +12,8 @@ import re
 
 STACK = "meshtastic-web"
 CHANNELS = ("dev", "stable")
+# The web build's smoke runs the meshtasticd built for the Pi's target.
+SMOKE_TARGET = "aarch64-trixie"
 RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+\Z")
 
 
@@ -30,8 +32,10 @@ def is_current(entries: list, channel: str, pin: str, want: str) -> bool:
 
 
 def has_daemon_entry(entries: list, pin: str) -> bool:
-    """index-v3 holds a meshtastic (daemon) entry built from `pin`: the smoke's daemon exists."""
-    return any((e.get("components") or {}).get("meshtastic") == pin for e in entries)
+    """index-v3 holds a meshtastic (daemon) entry built from `pin` for the smoke's target: the
+    smoke's daemon exists. A PC target's entry of the same pin is not that daemon."""
+    return any((e.get("components") or {}).get("meshtastic") == pin
+               and e.get("target") == SMOKE_TARGET for e in entries)
 
 
 def web_dispatches(pin: str, want: dict, entries: list, daemon_entry: bool) -> list:

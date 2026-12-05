@@ -51,8 +51,18 @@ def test_a_shadowed_build_is_not_already_built():
 
 def test_no_daemon_entry_builds_nothing():
     assert web.web_dispatches(P, {"dev": A, "stable": B}, [], False) == []
-    assert web.has_daemon_entry([{"components": {"meshtastic": P}}], P)
-    assert not web.has_daemon_entry([{"components": {"meshtastic": Q}}], P)
+    pi = {"components": {"meshtastic": P}, "target": "aarch64-trixie"}
+    assert web.has_daemon_entry([pi], P)
+    assert not web.has_daemon_entry([dict(pi, components={"meshtastic": Q})], P)
+
+
+def test_only_the_pi_daemon_entry_of_the_pin_lets_the_web_build_start():
+    """The web smoke runs the Pi's meshtasticd: a PC entry of the same pin, published first, is
+    not it, and a build started on it would fail its smoke."""
+    pc = {"components": {"meshtastic": P}, "target": "amd64-trixie"}
+    pi = dict(pc, target="aarch64-trixie")
+    assert not web.has_daemon_entry([pc], P)
+    assert web.has_daemon_entry([pc, pi], P)
 
 
 def test_the_read_back_wants_exactly_the_composition():
@@ -87,9 +97,11 @@ MANIFEST = (f'[[stack]]\nid = "meshtastic"\n[[stack.component]]\nid = "meshtasti
 
 
 class _GH:
-    def __init__(self, web_entries, daemon=True, index_ok=True, publish=None, conclusion="success"):
+    def __init__(self, web_entries, daemon=True, index_ok=True, publish=None, conclusion="success",
+                 daemon_target="aarch64-trixie"):
         self.index = {"schema": 3, "stacks": {
-            "meshtastic": [{"components": {"meshtastic": P}}] if daemon else [],
+            "meshtastic": [{"components": {"meshtastic": P}, "target": daemon_target}]
+            if daemon else [],
             "meshtastic-web": list(web_entries)}}
         self.index_ok, self.publish, self.conclusion = index_ok, publish or {}, conclusion
         self.dispatched, self.release_tag = [], "v2.7.2"
@@ -178,10 +190,11 @@ def test_nothing_to_do_dispatches_nothing_and_clears_every_key(upstream, degrade
 
 @pytest.mark.parametrize("gh", [
     _GH([], index_ok=False), _GH([], daemon=False),
+    _GH([], daemon_target="amd64-trixie"),        # the pin's PC entry only: not the smoke's daemon
     _GH([{"channel": "dev", "components": ["bad"]}, _e("dev", A), _e("stable", B)]),   # before a valid one
     _GH([_e("dev", A), _e("stable", B), {"channel": "dev", "components": ["bad"]}]),   # after: still refused
     _GH([{"channel": "dev"}, _e("dev", A), _e("stable", B)]),                          # no components at all
-], ids=["index-unreadable", "no-daemon-entry", "malformed-before", "malformed-after", "no-components"])
+], ids=["index-unreadable", "no-daemon-entry", "pc-daemon-entry-only", "malformed-before", "malformed-after", "no-components"])
 def test_an_index_problem_is_web_index_and_leaves_the_channels_unexamined(upstream, degraded, gh):
     cli.stage_web(_Ctx(gh))
     assert gh.dispatched == []

@@ -4,6 +4,8 @@ Milestones only.
 
 ## Unreleased
 
+- The `web` stage starts a build only once the Pi's meshtasticd entry of `main`'s pin is
+  published; a PC entry of that pin alone no longer starts a build whose smoke cannot run.
 - A moved binary stack is built for every target it already has in the binary index, not only
   for the Pi: PC installs get binaries at the new pins too.
 - src/reticulum, src/lxmf and src/nomadnet are no longer held: the controller now stops RNS 1.6.1
