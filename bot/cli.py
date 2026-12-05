@@ -88,7 +88,7 @@ FLAG_JOBS = (("install-pc", "doc-run (ubuntu2604)"),)
 # Every gate run starts together with the Pi run (the PC testlab run is a dispatch of its own,
 # in its own LHPC concurrency group). The gates are waited for one after the other once the Pi
 # verdict is in; each gets this from the end of the previous wait, for the part of its run
-# that outlasts the Pi run (install-pc takes 15-17 min, so it is usually done by then).
+# that outlasts the Pi run (install-pc up to 17 min; measured 2026-12-05: Pi run 73, PC run 36 min).
 IMAGE_GATE_WAIT = 20 * 60
 # The prove job's own ceiling (release.yml `prove: timeout-minutes`; a test reads the file) and
 # what it needs outside stage_prove's waits (job set-up before, verdict and saves after). A gate
