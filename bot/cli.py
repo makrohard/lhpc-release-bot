@@ -2269,7 +2269,7 @@ def stage_image(ctx: Ctx) -> int:
     return 0
 
 
-# The evidence a published image must carry beside its two variants.
+# The evidence a published image must carry beside each of its variants.
 # Everything the image publisher writes for a bot-made release — its `assemble` step is the
 # source of truth, and it refuses to publish without any of these. The list was a hand-kept
 # subset, so a build whose signature or package report never landed read as a published image.
