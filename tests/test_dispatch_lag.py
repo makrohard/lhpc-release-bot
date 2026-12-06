@@ -161,13 +161,29 @@ def test_the_image_tag_names_the_images_a_gate_withheld_and_only_then(monkeypatc
     assert ("withhold:" in message) == bool(withheld)
 
 
+# What the image publisher writes for release 0.14.0, transcribed (image names as the maintainer
+# gave them), not built by the code under test.
+PI_PAIR_0_14_0 = (
+    "lhpc-pi-headless-0.14.0.img.xz", "lhpc-pi-desktop-0.14.0.img.xz",
+    "lhpc-pi-headless-0.14.0.img.xz.sha256", "lhpc-pi-desktop-0.14.0.img.xz.sha256",
+    "provenance-lite.json", "provenance-desktop.json", "components-lite.txt",
+    "components-desktop.txt", "packages-lite.txt", "packages-desktop.txt",
+    "slim-report-desktop.txt", "SHA256SUMS", "signature.txt", "AUTO-RELEASE")
+ALL_THREE_0_14_0 = (
+    *PI_PAIR_0_14_0, "lhpc-pc-headless-0.14.0.img.xz", "lhpc-pc-headless-0.14.0.img.xz.sha256",
+    "provenance-pc-headless.json", "components-pc-headless.txt", "packages-pc-headless.txt")
+WITHOUT_DESKTOP = [n for n in ALL_THREE_0_14_0 if "desktop" not in n]
+
+
 @pytest.mark.parametrize("path", ["finish", "fresh"])
-@pytest.mark.parametrize("assets, complete", [
-    ([n for n in cli.IMAGE_EVIDENCE if "desktop" not in n], True),     # the withheld one absent
-    (list(cli.IMAGE_EVIDENCE), False),                                  # published anyway
+@pytest.mark.parametrize("assets, stop", [
+    (WITHOUT_DESKTOP, None),                                            # the withheld one absent
+    (ALL_THREE_0_14_0, "desktop was withheld by its gate but is published"),   # published anyway
+    ([*WITHOUT_DESKTOP, "loraham-lhpc-desktop.img.xz"],                 # ... under its old name
+     "not this release's: loraham-lhpc-desktop.img.xz"),
 ])
 def test_a_withheld_image_needs_no_evidence_and_may_not_be_published(monkeypatch, tmp_path,
-                                                                     assets, complete, path):
+                                                                     assets, stop, path):
     """A gate withheld the desktop variant. On both ways the stage judges the image — `finish`
     resuming a standing tag, and the weekly run after its own build — the release is complete
     without it, and a release that carries it anyway is not this release's image."""
@@ -192,26 +208,21 @@ def test_a_withheld_image_needs_no_evidence_and_may_not_be_published(monkeypatch
         monkeypatch.setattr(cli, "_wait", lambda *a, **k: {**BUILDER, "conclusion": "success"})
     ctx = Ctx(Gh(listed_from=10**6))
     ctx.att.withheld = ["desktop"]
-    if complete:
+    if stop is None:
         assert cli.stage_image(ctx) == 0 and ctx.att.state == "image-published"
     elif path == "finish":
         with pytest.raises(Dispatched):     # not complete: the builder is started again
             cli.stage_image(ctx)
     else:
-        with pytest.raises(cli.Stop, match="desktop was withheld by its gate but is published"):
+        with pytest.raises(cli.Stop, match=stop):
             cli.stage_image(ctx)
-
-
-# The variants a release owes, written out here rather than read from IMAGE_VARIANTS.
-PI_PAIR = cli.image_evidence(("lite", "desktop"))
-ALL_THREE = cli.image_evidence(("lite", "desktop", "pc-headless"))
 
 
 @pytest.mark.parametrize("path", ["finish", "fresh"])
 @pytest.mark.parametrize("assets, withheld, complete", [
-    (PI_PAIR, [], False),                   # the PC image is owed, and missing
-    (PI_PAIR, ["pc-headless"], True),       # its gate withheld it: the Pi pair is the release
-    (ALL_THREE, [], True),                  # every image with its evidence
+    (PI_PAIR_0_14_0, [], False),                # the PC image is owed, and missing
+    (PI_PAIR_0_14_0, ["pc-headless"], True),    # its gate withheld it: the Pi pair is the release
+    (ALL_THREE_0_14_0, [], True),               # every image with its evidence
 ])
 def test_the_pc_image_is_owed_unless_its_gate_withheld_it(monkeypatch, tmp_path, assets, withheld,
                                                           complete, path):
@@ -245,5 +256,5 @@ def test_the_pc_image_is_owed_unless_its_gate_withheld_it(monkeypatch, tmp_path,
         with pytest.raises(Dispatched):     # not complete: the builder is started again
             cli.stage_image(ctx)
     else:
-        with pytest.raises(cli.Stop, match="missing loraham-lhpc-pc-headless.img.xz"):
+        with pytest.raises(cli.Stop, match="missing lhpc-pc-headless-0.14.0.img.xz"):
             cli.stage_image(ctx)

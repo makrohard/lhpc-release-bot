@@ -4,6 +4,8 @@ Milestones only.
 
 ## Unreleased
 
+- The image stage expects `lhpc-<pi-headless|pi-desktop|pc-headless>-<version>.img.xz`, the
+  renamed images, and no other asset (old names, another version).
 - The image stage also waits for the PC image (`pc-headless`) and its evidence on the images
   release, unless its gate withheld it.
 - A PC target's binary build that fails no longer stops the release: it is noted in the attempt

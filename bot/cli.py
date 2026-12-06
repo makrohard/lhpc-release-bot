@@ -2273,22 +2273,27 @@ def stage_image(ctx: Ctx) -> int:
 # Everything the image publisher writes for a bot-made release — its `assemble` step is the
 # source of truth, and it refuses to publish without any of these. The list was a hand-kept
 # subset, so a build whose signature or package report never landed read as a published image.
-# The image variants the images builder makes for a bot release.
-IMAGE_VARIANTS = ("lite", "desktop", "pc-headless")
+# The image variants the images builder makes for a bot release, each with the name its image
+# file carries (images `config/<variant>.env` IMAGE_NAME).
+IMAGE_STEMS = {"lite": "pi-headless", "desktop": "pi-desktop", "pc-headless": "pc-headless"}
+IMAGE_VARIANTS = tuple(IMAGE_STEMS)
 
 
-def image_evidence(variants) -> tuple:
-    """The assets of a release that carries `variants`: each image with its evidence, and the
-    release-wide files."""
-    return (*(f"loraham-lhpc-{v}.img.xz" for v in variants),
-            *(f"loraham-lhpc-{v}.img.xz.sha256" for v in variants),
+def image_file(variant: str, version: str) -> str:
+    """The published image file of `variant` for release `version`."""
+    return f"lhpc-{IMAGE_STEMS[variant]}-{version}.img.xz"
+
+
+def image_evidence(variants, version: str) -> tuple:
+    """Every asset of release `version` that carries `variants`: each image with its evidence,
+    the desktop slimming report, and the release-wide files. Nothing else belongs there."""
+    return (*(image_file(v, version) for v in variants),
+            *(image_file(v, version) + ".sha256" for v in variants),
             *(f"provenance-{v}.json" for v in variants),
             *(f"components-{v}.txt" for v in variants),
             *(f"packages-{v}.txt" for v in variants),
+            *(["slim-report-desktop.txt"] if "desktop" in variants else []),
             "SHA256SUMS", "signature.txt", "AUTO-RELEASE")
-
-
-IMAGE_EVIDENCE = image_evidence(IMAGE_VARIANTS)
 
 
 def image_problems(tag: str, candidate: str, run: dict, release: dict,
@@ -2296,8 +2301,9 @@ def image_problems(tag: str, candidate: str, run: dict, release: dict,
     """Why this is not a published image for THIS release. [] when it is.
 
     A green build is not a published image, and a published image is not THIS release's: the
-    release must be out of draft, carry every built variant with its evidence, carry no image a
-    gate withheld, and its tag must still name the controller commit this attempt released.
+    release must be out of draft, carry every built variant with its evidence and nothing else
+    (no image a gate withheld, no old or other-version file), and its tag must still name the
+    controller commit this attempt released.
     """
     out = []
     # A falsy `run` means "not asking about a build" — used to judge whether a release is already
@@ -2312,11 +2318,16 @@ def image_problems(tag: str, candidate: str, run: dict, release: dict,
     if release.get("draft"):
         out.append("the release is still a draft — its assets were not all verified")
     names = {a["name"] for a in release.get("assets", [])}
-    missing = [n for n in image_evidence(variants) if n not in names]
+    version = tag.removeprefix("v")
+    inventory = image_evidence(variants, version)
+    missing = [n for n in inventory if n not in names]
     if missing:
         out.append("the release is missing " + ", ".join(missing))
+    extra = sorted(names - set(inventory))
+    if extra:
+        out.append("the release carries assets that are not this release's: " + ", ".join(extra))
     out += [f"{v} was withheld by its gate but is published" for v in withheld
-            if f"loraham-lhpc-{v}.img.xz" in names]
+            if image_file(v, version) in names]
     if f"lhpc-commit: {candidate}" not in (tag_message or ""):
         out.append(f"{tag} does not name the controller commit this attempt released")
     return out

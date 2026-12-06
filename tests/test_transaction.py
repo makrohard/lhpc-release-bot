@@ -9,9 +9,21 @@ from __future__ import annotations
 
 import pytest
 
-from bot.cli import IMAGE_EVIDENCE, image_problems, reconcile
+from bot.cli import IMAGE_VARIANTS, image_evidence, image_problems, reconcile
 
 CAND = "c" * 40
+
+# Every asset the image publisher's `assemble` step writes for a bot-made release 0.3.7 of all
+# three variants, transcribed from it (image names as the maintainer gave them), not built by the
+# code under test.
+EVIDENCE_0_3_7 = (
+    "lhpc-pi-headless-0.3.7.img.xz", "lhpc-pi-desktop-0.3.7.img.xz", "lhpc-pc-headless-0.3.7.img.xz",
+    "lhpc-pi-headless-0.3.7.img.xz.sha256", "lhpc-pi-desktop-0.3.7.img.xz.sha256",
+    "lhpc-pc-headless-0.3.7.img.xz.sha256",
+    "provenance-lite.json", "provenance-desktop.json", "provenance-pc-headless.json",
+    "components-lite.txt", "components-desktop.txt", "components-pc-headless.txt",
+    "packages-lite.txt", "packages-desktop.txt", "packages-pc-headless.txt",
+    "slim-report-desktop.txt", "SHA256SUMS", "signature.txt", "AUTO-RELEASE")
 
 
 def entry(sha="a", lhpc="1"):
@@ -72,7 +84,7 @@ def test_an_entry_that_differs_only_in_provenance_is_not_ours():
 # --------------------------------------------------------------------------------- images
 
 
-def release(names=IMAGE_EVIDENCE, draft=False):
+def release(names=EVIDENCE_0_3_7, draft=False):
     return {"draft": draft, "assets": [{"name": n} for n in names]}
 
 
@@ -94,14 +106,41 @@ def test_a_green_build_with_no_release_is_not_an_image():
 
 
 def test_a_release_missing_a_variant_or_its_evidence_is_incomplete():
-    without_desktop = [n for n in IMAGE_EVIDENCE if n != "loraham-lhpc-desktop.img.xz"]
-    assert any("loraham-lhpc-desktop.img.xz" in p
+    without_desktop = [n for n in EVIDENCE_0_3_7 if n != "lhpc-pi-desktop-0.3.7.img.xz"]
+    assert any("lhpc-pi-desktop-0.3.7.img.xz" in p
                for p in image_problems("v0.3.7", CAND, OK_RUN, release(without_desktop),
                                        GOOD_TAG))
-    without_provenance = [n for n in IMAGE_EVIDENCE if n != "provenance-lite.json"]
+    without_provenance = [n for n in EVIDENCE_0_3_7 if n != "provenance-lite.json"]
     assert any("provenance-lite.json" in p
                for p in image_problems("v0.3.7", CAND, OK_RUN, release(without_provenance),
                                        GOOD_TAG))
+
+
+OLD_NAMED_IMAGES = ("loraham-lhpc-lite.img.xz", "loraham-lhpc-desktop.img.xz",
+                    "loraham-lhpc-pc-headless.img.xz", "loraham-lhpc-lite.img.xz.sha256",
+                    "loraham-lhpc-desktop.img.xz.sha256", "loraham-lhpc-pc-headless.img.xz.sha256")
+
+
+def test_images_of_another_version_or_with_the_old_names_are_not_this_release():
+    """The image file names carry the release version, and the old version-less names stopped:
+    a complete set for 0.3.6, or the old names with all their evidence, is not image 0.3.7."""
+    of_0_3_6 = [n.replace("0.3.7", "0.3.6") for n in EVIDENCE_0_3_7]
+    assert any("lhpc-pi-headless-0.3.7.img.xz" in p
+               for p in image_problems("v0.3.7", CAND, OK_RUN, release(of_0_3_6), GOOD_TAG))
+    old_named = [*OLD_NAMED_IMAGES, *(n for n in EVIDENCE_0_3_7 if not n.startswith("lhpc-"))]
+    assert any("lhpc-pi-desktop-0.3.7.img.xz" in p
+               for p in image_problems("v0.3.7", CAND, OK_RUN, release(old_named), GOOD_TAG))
+
+
+@pytest.mark.parametrize("extra", [
+    "loraham-lhpc-lite.img.xz",                 # an old name beside the new ones
+    "lhpc-pi-headless-0.3.6.img.xz",            # an image of another version
+    "lhpc-pc-headless-0.3.6.img.xz.sha256",     # a sidecar without its image
+])
+def test_a_release_with_assets_that_are_not_this_releases_is_incomplete(extra):
+    """Everything this release needs is there, plus one file the publisher does not write for it."""
+    assert image_problems("v0.3.7", CAND, OK_RUN, release([*EVIDENCE_0_3_7, extra]),
+                          GOOD_TAG) == [f"the release carries assets that are not this release's: {extra}"]
 
 
 def test_a_tag_that_names_another_controller_commit_is_not_this_release():
@@ -433,18 +472,11 @@ def test_a_complete_release_needs_no_rebuild_even_with_no_run_to_judge():
 
 
 def test_the_required_evidence_is_what_the_publisher_actually_writes():
-    """Exact by intent. The other cases here BUILD their fixtures from `IMAGE_EVIDENCE`, so they
-    are blind to its contents: drop a name from the constant and they all still pass. This is the
-    only case that notices, and the names are transcribed from the image publisher's `assemble`
-    step rather than from the constant."""
-    assert set(IMAGE_EVIDENCE) == {
-        "loraham-lhpc-lite.img.xz", "loraham-lhpc-desktop.img.xz", "loraham-lhpc-pc-headless.img.xz",
-        "loraham-lhpc-lite.img.xz.sha256", "loraham-lhpc-desktop.img.xz.sha256",
-        "loraham-lhpc-pc-headless.img.xz.sha256",
-        "provenance-lite.json", "provenance-desktop.json", "provenance-pc-headless.json",
-        "components-lite.txt", "components-desktop.txt", "components-pc-headless.txt",
-        "packages-lite.txt", "packages-desktop.txt", "packages-pc-headless.txt",
-        "SHA256SUMS", "signature.txt", "AUTO-RELEASE"}
+    """Exact by intent: the inventory is both what a release must carry and all it may carry, and
+    the expected names are the transcribed literal list, not the function's own output. The
+    slimming report exists only beside a desktop image."""
+    assert set(image_evidence(IMAGE_VARIANTS, "0.3.7")) == set(EVIDENCE_0_3_7)
+    assert "slim-report-desktop.txt" not in image_evidence(("lite", "pc-headless"), "0.3.7")
 
 
 # ------------------------------------- the snapshot kept as keys (the record must stay small)
