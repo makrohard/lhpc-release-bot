@@ -4,6 +4,8 @@ Milestones only.
 
 ## Unreleased
 
+- The image stage also waits for the PC image (`pc-headless`) and its evidence on the images
+  release, unless its gate withheld it.
 - A PC target's binary build that fails no longer stops the release: it is noted in the attempt
   and flagged as `degraded binary: <stack>@<target>`; the Pi's build still stops it.
 - The `web` stage starts a build only once the Pi's meshtasticd entry of `main`'s pin is

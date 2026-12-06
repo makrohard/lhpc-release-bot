@@ -200,3 +200,50 @@ def test_a_withheld_image_needs_no_evidence_and_may_not_be_published(monkeypatch
     else:
         with pytest.raises(cli.Stop, match="desktop was withheld by its gate but is published"):
             cli.stage_image(ctx)
+
+
+# The variants a release owes, written out here rather than read from IMAGE_VARIANTS.
+PI_PAIR = cli.image_evidence(("lite", "desktop"))
+ALL_THREE = cli.image_evidence(("lite", "desktop", "pc-headless"))
+
+
+@pytest.mark.parametrize("path", ["finish", "fresh"])
+@pytest.mark.parametrize("assets, withheld, complete", [
+    (PI_PAIR, [], False),                   # the PC image is owed, and missing
+    (PI_PAIR, ["pc-headless"], True),       # its gate withheld it: the Pi pair is the release
+    (ALL_THREE, [], True),                  # every image with its evidence
+])
+def test_the_pc_image_is_owed_unless_its_gate_withheld_it(monkeypatch, tmp_path, assets, withheld,
+                                                          complete, path):
+    """The images release carries the PC image beside the Pi pair. Without it, and with no gate
+    verdict that withheld it, the release is not this release's image, on both ways the stage
+    judges it: `finish` resuming a standing tag, and the weekly run after its own build."""
+    class Gh(_ImageGh):
+        def ref(self, repo, ref):
+            return "a" * 40 if path == "finish" else ""
+
+        def release_by_tag(self, repo, tag):
+            return {"draft": False, "assets": [{"name": n} for n in assets]}
+
+    class Ctx(_Ctx):
+        def clone(self, repo, ref="", token=""):
+            return tmp_path
+
+        def record_run(self, repo, run_id):
+            return {"repo": repo, "id": run_id}
+
+    if path == "fresh":
+        (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n")
+        monkeypatch.setattr(cli, "git", lambda *a, **k: "")
+        monkeypatch.setattr(cli, "_find_image_run", lambda ctx, tag: 4242)
+        monkeypatch.setattr(cli, "_wait", lambda *a, **k: {**BUILDER, "conclusion": "success"})
+    ctx = Ctx(Gh(listed_from=10**6))
+    ctx.att.withheld = withheld
+    if complete:
+        assert cli.stage_image(ctx) == 0 and ctx.att.state == "image-published"
+    elif path == "finish":
+        with pytest.raises(Dispatched):     # not complete: the builder is started again
+            cli.stage_image(ctx)
+    else:
+        with pytest.raises(cli.Stop, match="missing loraham-lhpc-pc-headless.img.xz"):
+            cli.stage_image(ctx)

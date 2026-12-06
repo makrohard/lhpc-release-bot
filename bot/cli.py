@@ -2218,7 +2218,7 @@ def stage_image(ctx: Ctx) -> int:
         run_id = _find_image_run(ctx, tag)
     else:
         # Resuming. Ask FIRST whether the image is already there: a wait that timed out while the
-        # build actually succeeded would otherwise rebuild both variants from scratch.
+        # build actually succeeded would otherwise rebuild every variant from scratch.
         done = image_problems(tag, att.candidate_sha, {}, ctx.gh.release_by_tag(IMG, tag),
                               ctx.gh.tag_message(IMG, tag), built, att.withheld)
         if not done:
@@ -2274,7 +2274,7 @@ def stage_image(ctx: Ctx) -> int:
 # source of truth, and it refuses to publish without any of these. The list was a hand-kept
 # subset, so a build whose signature or package report never landed read as a published image.
 # The image variants the images builder makes for a bot release.
-IMAGE_VARIANTS = ("lite", "desktop")
+IMAGE_VARIANTS = ("lite", "desktop", "pc-headless")
 
 
 def image_evidence(variants) -> tuple:

@@ -438,11 +438,12 @@ def test_the_required_evidence_is_what_the_publisher_actually_writes():
     only case that notices, and the names are transcribed from the image publisher's `assemble`
     step rather than from the constant."""
     assert set(IMAGE_EVIDENCE) == {
-        "loraham-lhpc-lite.img.xz", "loraham-lhpc-desktop.img.xz",
+        "loraham-lhpc-lite.img.xz", "loraham-lhpc-desktop.img.xz", "loraham-lhpc-pc-headless.img.xz",
         "loraham-lhpc-lite.img.xz.sha256", "loraham-lhpc-desktop.img.xz.sha256",
-        "provenance-lite.json", "provenance-desktop.json",
-        "components-lite.txt", "components-desktop.txt",
-        "packages-lite.txt", "packages-desktop.txt",
+        "loraham-lhpc-pc-headless.img.xz.sha256",
+        "provenance-lite.json", "provenance-desktop.json", "provenance-pc-headless.json",
+        "components-lite.txt", "components-desktop.txt", "components-pc-headless.txt",
+        "packages-lite.txt", "packages-desktop.txt", "packages-pc-headless.txt",
         "SHA256SUMS", "signature.txt", "AUTO-RELEASE"}
 
 
