@@ -582,11 +582,22 @@ def stage_plan(ctx: Ctx) -> int:
     version = cl.next_patch(current)
     ctx.version = version
     problems = tag_problems(ctx, current, version, base_sha) if moved else []
+    # A version that cannot be released is a HOLD, not a failure: nothing is pushed, the run is
+    # green with a warning, and a full run reports it in one degraded issue (closed by the first
+    # full run whose tags are clean). The hold returns before the claim, as validation must.
+    if ctx.mode == "full" and moved:            # the tag check ran: open, comment or close the issue
+        _degraded(ctx, "release", {"version": "; ".join(problems)} if problems else {},
+                  examined={"version"})
     if problems:
-        raise Stop("plan", f"version {version} cannot be released from this `main`:\n\n"
-                   + "\n".join(f"- {p}" for p in problems),
-                   "Nothing was pushed. Tag main's version on main (or move `main` past the "
-                   "taken tag), then re-run.", code="version-taken")
+        report_retry_outcome(ctx, "held at plan — " + "; ".join(problems))
+        print(f"::warning::held at plan: version {version} cannot be released: "
+              + "; ".join(problems))
+        ctx.summary(f"## Held at plan — nothing to release\n\nversion {version} cannot be "
+                    "released from this `main`:\n\n" + "\n".join(f"- {p}" for p in problems)
+                    + "\n\nNothing was pushed. Tag main's version on main (or move `main` past "
+                    "the taken tag); the next run releases.")
+        ctx.out(proceed="false")
+        return 0
     _check_parent(ctx, [f for f in found if f.status == "frozen"])
     _claim_the_retry(ctx)
 

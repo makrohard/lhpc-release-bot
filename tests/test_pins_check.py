@@ -374,9 +374,11 @@ def test_a_check_that_cannot_judge_fails_closed(tmp_path, what):
 class _PlanCtx:
     """What `stage_plan` reaches for up to `prepare`, in `full` mode."""
     token, mode, retry_of, run_id = "t" * 20, "full", "", "5000"
+    retry_incident, run_url = 0, "https://github.com/o/bot/actions/runs/5000"
 
     def __init__(self, lhpc: Path):
         self.lhpc, self.summaries, self.saved, self.outs = lhpc, [], [], []
+        self.issues, self.posted, self.updated = [], [], []     # what the run wrote to issues
         self.gh = self.bot_gh = self
 
     def whoami(self):
@@ -402,7 +404,23 @@ class _PlanCtx:
         return []
 
     def open_issues(self, repo, label):
+        return [i for i in self.issues if i.get("state") == "open" and label in i["labels"]]
+
+    def create_issue(self, repo, title, body, labels):
+        self.issues.append({"number": len(self.issues) + 1, "title": title, "body": body,
+                            "labels": list(labels), "state": "open"})
+        return self.issues[-1]
+
+    def update_issue(self, repo, number, **fields):
+        self.updated.append((number, fields))
+        return {}
+
+    def comments(self, repo, number):
         return []
+
+    def comment(self, repo, number, body):
+        self.posted.append((number, body))
+        return {}
 
     def clone(self, repo, ref=""):
         return self.lhpc

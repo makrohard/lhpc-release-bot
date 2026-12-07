@@ -238,15 +238,21 @@ def test_a_v_prefixed_cycle_is_still_a_version():
 
 # ---- the version a run would release: checked at plan, before anything is published ----
 
-def _tagged_plan(tmp_path, monkeypatch, tags, on_main=True, declared="0.12.10", retry_of=""):
+def _tagged_plan(tmp_path, monkeypatch, tags, on_main=True, declared="0.12.10", retry_of="",
+                 mode="full", issues=()):
     """`stage_plan` up to `prepare` with main at 0.12.10 (tests/test_pins_check.py's harness),
     the controller's tags as `{name: commit}` (peeled, as `GitHub.ref` returns them), whether a
-    tag's commit is on main, and the version that commit's pyproject declares."""
+    tag's commit is on main, and the version that commit's pyproject declares. Returns the
+    outcome (the `Stop` raised, or what `stage_plan` returned) and the ctx."""
     from bot import cli
     from bot import pins_check as pc
     from tests.test_pins_check import _plan_ctx
     lhpc, ctx = _plan_ctx(tmp_path, monkeypatch)
-    ctx.retry_of, ctx.claims = retry_of, []
+    ctx.retry_of, ctx.claims, ctx.mode = retry_of, [], mode
+    if retry_of:
+        ctx.retry_incident = 77
+    for title in issues:                                   # issues open before the run
+        ctx.create_issue("bot", title, "", ["degraded"])
     monkeypatch.setattr(cli, "_claim_the_retry", lambda c: c.claims.append(c.retry_of))
     head = cli.git("rev-parse", "HEAD", cwd=lhpc)
     tags = {k: head if v == "MAIN" else v for k, v in tags.items()}
@@ -260,9 +266,15 @@ def _tagged_plan(tmp_path, monkeypatch, tags, on_main=True, declared="0.12.10", 
     def reached(*a, **k):
         raise pc.CheckFailed("reached prepare", "", "")
     monkeypatch.setattr(pc, "check_lock", reached)
-    with pytest.raises(cli.Stop) as stop:
-        cli.stage_plan(ctx)
-    return stop.value, ctx
+    try:
+        return cli.stage_plan(ctx), ctx
+    except cli.Stop as stop:
+        return stop, ctx
+
+
+def _held(ctx) -> bool:
+    """The decision of a hold: proceed=false, no attempt record (nothing pushed)."""
+    return {"proceed": "false"} in ctx.outs and ctx.saved == []
 
 
 @pytest.mark.parametrize("tags,on_main,declared,why", [
@@ -274,13 +286,16 @@ def _tagged_plan(tmp_path, monkeypatch, tags, on_main=True, declared="0.12.10", 
      "the tag v0.12.11 already exists")],
     ids=["main-untagged", "tag-off-main", "tag-declares-another-version", "tag-declares-none",
          "next-tag-taken"])
-def test_a_version_that_cannot_be_released_stops_the_plan_with_nothing_pushed(
+def test_a_version_that_cannot_be_released_holds_the_plan_with_nothing_pushed(
         tmp_path, monkeypatch, tags, on_main, declared, why):
     """Main at 0.14.0 with no v0.14.0 tag made the bot release v0.14.1, and a taken tag was found
-    only after the binaries were published. Both now stop at plan: no record, no branch."""
-    stop, ctx = _tagged_plan(tmp_path, monkeypatch, tags, on_main, declared)
-    assert stop.stage == "plan" and why in stop.observed
-    assert ctx.saved == []                       # no attempt record: nothing was pushed
+    only after the binaries were published. Both are checked at plan: the run holds (green, no
+    record, no branch) and says why in one `degraded release: version` issue."""
+    outcome, ctx = _tagged_plan(tmp_path, monkeypatch, tags, on_main, declared)
+    assert outcome == 0 and _held(ctx)
+    [issue] = ctx.issues
+    assert issue["title"] == "degraded release: version" and why in issue["body"]
+    assert any("Held at plan" in s for s in ctx.summaries)
 
 
 @pytest.mark.parametrize("tagged,on_main", [("e" * 40, True), ("MAIN", False)],
@@ -295,11 +310,29 @@ def test_main_tagged_on_itself_or_an_ancestor_goes_on_to_prepare(tmp_path, monke
 
 def test_a_retry_whose_move_cannot_be_released_does_not_spend_its_claim(tmp_path, monkeypatch):
     """A hold is owed ONE retry. Validation comes before the claim (the plan's own rule), so a
-    retry child stopped by the version check leaves the claim for the run that can use it."""
-    stop, ctx = _tagged_plan(tmp_path, monkeypatch, {}, retry_of="4000")
-    assert stop.stage == "plan" and "there is no tag v0.12.10" in stop.observed
-    assert ctx.claims == []
+    retry child held by the version check leaves the claim for the run that can use it, and
+    tells its incident why instead of leaving it awaiting the claim."""
+    outcome, ctx = _tagged_plan(tmp_path, monkeypatch, {}, retry_of="4000")
+    assert outcome == 0 and _held(ctx) and ctx.claims == []
+    [(incident, said)] = ctx.posted
+    assert incident == 77 and said.startswith("Retry 5000: held at plan — ")
+    assert "there is no tag v0.12.10" in said
 
+
+def test_a_held_dry_run_reports_in_its_summary_only(tmp_path, monkeypatch):
+    """A dry-run is a look, not a release: it shows the hold and files no issue."""
+    outcome, ctx = _tagged_plan(tmp_path, monkeypatch, {}, mode="dry-run")
+    assert outcome == 0 and _held(ctx)
+    assert any("Held at plan" in s for s in ctx.summaries)    # the anchor: the hold was reached
+    assert ctx.issues == []
+
+
+def test_a_full_run_that_tags_clean_closes_the_version_issue(tmp_path, monkeypatch):
+    """The issue reports a state, so the first full run whose tags are clean closes it."""
+    stop, ctx = _tagged_plan(tmp_path, monkeypatch, {"v0.12.10": "MAIN"},
+                             issues=["degraded release: version"])
+    assert stop.stage == "prepare" and "reached prepare" in stop.observed
+    assert (1, {"state": "closed"}) in ctx.updated
 
 
 def test_a_run_that_moves_nothing_ends_green_without_asking_for_tags(tmp_path, monkeypatch):

@@ -104,6 +104,9 @@ the channel's typed message and offered the source build. Installed boxes are un
 ## What you see
 
 - **Nothing moved:** a green run, a summary table, no branch, no release.
+- **Held at plan:** a green run whose summary says "Held at plan — nothing to release" and a
+  warning line: `main`'s version is not tagged on `main` (or the next tag is taken); nothing
+  pushed. Tag it and the next run releases.
 - **Everything green:** a tag and a one-commit release on `loraham-pi-control`, a new image
   release, older patch images of the current minor line pruned to the newest three, and either a
   fast-forwarded `dev` or a pull request against it. The attempt issue closes itself only once
@@ -124,7 +127,7 @@ the channel's typed message and offered the source build. Installed boxes are un
   run whose release credential is the thing that failed can still report; this repository's own
   `GITHUB_TOKEN` writes it. Diagnostics are best-effort; the rest is never omitted.
   A stop of an attempt reports into that attempt's issue. A stop that belongs to no attempt and
-  has a named reason (an unresolved earlier attempt, an untagged version, a token problem, ...)
+  has a named reason (an unresolved earlier attempt, a token problem, ...)
   reports into ONE open issue per stage, version and reason: later runs add a comment. Only the
   release workflow files these reports (a job of any other workflow files none), and only one
   release run runs at a time (its `release` concurrency group, pinned by
@@ -137,10 +140,12 @@ the channel's typed message and offered the source build. Installed boxes are un
   a web-client channel the `web` stage could not keep current (`degraded web: <key>`), or a PC
   target's binary the `build` stage could not publish (`degraded binary: <stack>@<target>`), or a PC
   image gate job that is not green or could not be judged (`degraded image-gate: <job>`; the
-  Ubuntu install job `doc-run (ubuntu2604)` is reported this way and gates nothing) —
-  opened at the first run that sees it,
+  Ubuntu install job `doc-run (ubuntu2604)` is reported this way and gates nothing), or a release
+  held at plan by `main`'s version tags (`degraded release: version`, closed by the next full run
+  that moves something and tags clean) — opened at the first run that sees it,
   commented by every later one, titled `PERSISTENT …` from the third, and closed by the first run
-  that no longer sees it. It holds, freezes and blocks nothing.
+  that no longer sees it. The issue itself holds, freezes and blocks nothing (a `degraded release`
+  issue reports the plan stage's hold).
 
 ## Freeze a pin
 
