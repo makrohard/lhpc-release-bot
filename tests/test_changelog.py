@@ -287,7 +287,7 @@ def _held(ctx) -> bool:
     ids=["main-untagged", "tag-off-main", "tag-declares-another-version", "tag-declares-none",
          "next-tag-taken"])
 def test_a_version_that_cannot_be_released_holds_the_plan_with_nothing_pushed(
-        tmp_path, monkeypatch, tags, on_main, declared, why):
+        tmp_path, monkeypatch, capsys, tags, on_main, declared, why):
     """Main at 0.14.0 with no v0.14.0 tag made the bot release v0.14.1, and a taken tag was found
     only after the binaries were published. Both are checked at plan: the run holds (green, no
     record, no branch) and says why in one `degraded release: version` issue."""
@@ -298,6 +298,8 @@ def test_a_version_that_cannot_be_released_holds_the_plan_with_nothing_pushed(
     assert ctx.version == "0.12.11"                  # the version the plan computed is the one held
     assert any("Held at plan" in s and "version 0.12.11 cannot be released" in s
                for s in ctx.summaries)
+    [warning] = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("::warning::")]
+    assert warning.startswith("::warning::held at plan: version 0.12.11 ") and why in warning
 
 
 @pytest.mark.parametrize("tagged,on_main", [("e" * 40, True), ("MAIN", False)],
