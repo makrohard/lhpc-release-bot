@@ -295,7 +295,9 @@ def test_a_version_that_cannot_be_released_holds_the_plan_with_nothing_pushed(
     assert outcome == 0 and _held(ctx)
     [issue] = ctx.issues
     assert issue["title"] == "degraded release: version" and why in issue["body"]
-    assert any("Held at plan" in s for s in ctx.summaries)
+    assert ctx.version == "0.12.11"                  # the version the plan computed is the one held
+    assert any("Held at plan" in s and "version 0.12.11 cannot be released" in s
+               for s in ctx.summaries)
 
 
 @pytest.mark.parametrize("tagged,on_main", [("e" * 40, True), ("MAIN", False)],
@@ -346,3 +348,15 @@ def test_a_run_that_moves_nothing_ends_green_without_asking_for_tags(tmp_path, m
     ctx.ref = lambda repo, ref: asked.append(ref) or ("" if ref.startswith("tags/") else "d" * 40)
     assert cli.stage_plan(ctx) == 0
     assert {"proceed": "false"} in ctx.outs and not [r for r in asked if r.startswith("tags/")]
+
+
+def test_a_full_run_that_moves_nothing_leaves_the_version_issue_open(tmp_path, monkeypatch):
+    """With nothing moved the tags are not checked, so the run proves nothing about them: an open
+    `degraded release: version` issue stays as it is."""
+    from bot import cli
+    from tests.test_pins_check import _plan_ctx
+    _, ctx = _plan_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="": ([], {}))
+    ctx.create_issue("bot", "degraded release: version", "", ["degraded"])
+    assert ctx.mode == "full" and cli.stage_plan(ctx) == 0
+    assert ctx.updated == [] and ctx.posted == []

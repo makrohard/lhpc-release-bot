@@ -228,13 +228,6 @@ def test_the_blocked_release_stop_is_keyed_as_observe_with_no_version():
     assert list(_open(store)) == [1, 2], "another reason never joins the blocked issue"
 
 
-def test_the_held_version_is_the_one_the_plan_computed(tmp_path, monkeypatch):
-    from tests.test_changelog import _tagged_plan
-    outcome, ctx = _tagged_plan(tmp_path, monkeypatch, {})
-    assert outcome == 0 and ctx.version == "0.12.11"
-    assert any("version 0.12.11 cannot be released" in s for s in ctx.summaries)
-
-
 def test_a_stop_whose_attempt_could_not_be_looked_up_is_never_merged():
     store = _StopStore()
     cli._report_stop(_StopCtx(store, "101", version="0.12.11"), _plan_stop())

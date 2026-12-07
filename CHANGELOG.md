@@ -4,8 +4,8 @@ Milestones only.
 
 ## Unreleased
 
-- An untagged or taken version holds the release at plan: a green run with a warning (and, in a
-  full run, one `degraded release: version` issue), no longer a failed run.
+- An untagged or taken version holds the release at plan: a green run with a warning and, in full
+  mode, one `degraded release: version` issue, no longer a failed run.
 - src/reticulum, src/lxmf and src/nomadnet follow their release tags (were the branch tips).
 - The image stage expects `lhpc-<pi-headless|pi-desktop|pc-headless>-<version>.img.xz`, the
   renamed images, and no asset outside the expected inventory (old names, another version).
