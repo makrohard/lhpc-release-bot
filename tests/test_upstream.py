@@ -120,6 +120,17 @@ def test_manual_reports_movement_without_moving():
     assert "needs a radio" in f.detail and "has moved" in f.detail
 
 
+def test_the_meshtastic_firmware_pin_is_reported_never_moved():
+    # the live policy: the firmware pin (a develop pre-release, proved on hardware) moves only by hand
+    from pathlib import Path
+
+    from bot.upstream import load_policy
+    rule = load_policy(Path(__file__).resolve().parents[1] / "policy.toml")["source"]["src/meshtastic-firmware"]
+    assert rule["track"] == "manual"
+    f = examine(src(A), rule, FakeRemote([A, B, C]))
+    assert f.status == "manual" and not f.moves
+
+
 def test_an_unknown_track_is_a_fault():
     assert examine(src(A), {"track": "whatever"}, FakeRemote([A])).status == "fault"
 

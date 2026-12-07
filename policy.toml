@@ -68,8 +68,8 @@ track = "tag"
 track = "tag"
 
 [source."src/meshtastic-firmware"]
-track = "release"
-why = "v2.8.x are prereleases; the known-working line follows the newest STABLE release"
+track = "manual"
+why = "the pin is a develop pre-release whose transparent radio runs through the real daemon, and the test lab runs a fake one; it moves by hand with a release item and its hardware kit run"
 
 [source."src/reticulum"]
 track = "tag"
@@ -88,7 +88,7 @@ track = "tag"
 
 [source."src/meshchat"]
 track = "release"
-why = "the manifest pins a release version (v2.4.0 = the newest GitHub release, not the branch tip): upstream tags every release and master carries unreleased fixes in between, so the pin follows releases, as meshtastic-firmware does"
+why = "the manifest pins a release version (v2.4.0 = the newest GitHub release, not the branch tip): upstream tags every release and master carries unreleased fixes in between, so the pin follows releases"
 
 # Pinned inputs that are not git sources. Each one is named here so a summary can state its
 # status instead of implying the git list is the whole inventory.
