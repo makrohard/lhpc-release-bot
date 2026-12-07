@@ -65,7 +65,7 @@ why = "no tags upstream"
 track = "tag"
 
 [source."src/loraham-rns-interface"]
-track = "tip"
+track = "tag"
 
 [source."src/meshtastic-firmware"]
 track = "release"
