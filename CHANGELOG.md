@@ -4,6 +4,7 @@ Milestones only.
 
 ## Unreleased
 
+- src/reticulum, src/lxmf and src/nomadnet follow their release tags (were the branch tips).
 - The image stage expects `lhpc-<pi-headless|pi-desktop|pc-headless>-<version>.img.xz`, the
   renamed images, and no asset outside the expected inventory (old names, another version).
 - The image stage also waits for the PC image (`pc-headless`) and its evidence on the images
