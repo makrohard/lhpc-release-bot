@@ -594,8 +594,9 @@ def stage_plan(ctx: Ctx) -> int:
               + "; ".join(problems))
         ctx.summary(f"## Held at plan — nothing to release\n\nversion {version} cannot be "
                     "released from this `main`:\n\n" + "\n".join(f"- {p}" for p in problems)
-                    + "\n\nNothing was pushed. Tag main's version on main (or move `main` past "
-                    "the taken tag); the next run releases.")
+                    + "\n\nNothing was pushed. Tag main's version on main, or move `main` past "
+                    "the taken tag; the next run checks again whether the version may be "
+                    "released.")
         ctx.out(proceed="false")
         return 0
     _check_parent(ctx, [f for f in found if f.status == "frozen"])

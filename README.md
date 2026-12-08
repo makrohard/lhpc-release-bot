@@ -106,7 +106,8 @@ the channel's typed message and offered the source build. Installed boxes are un
 - **Nothing moved:** a green run, a summary table, no branch, no release.
 - **Held at plan:** a green run whose summary says "Held at plan — nothing to release" and a
   warning line: `main`'s version is not tagged on `main` (or the next tag is taken); nothing
-  pushed. Tag it and the next run releases.
+  pushed. Tag `main`'s version on `main`, or move `main` past the taken tag; the next run checks
+  again whether the version may be released.
 - **Everything green:** a tag and a one-commit release on `loraham-pi-control`, a new image
   release, older patch images of the current minor line pruned to the newest three, and either a
   fast-forwarded `dev` or a pull request against it. The attempt issue closes itself only once
