@@ -63,6 +63,7 @@ why = "no tags upstream"
 
 [source."src/meshcore-cli"]
 track = "tag"
+freeze = "v1.6.16 needs meshcore>=2.3.24 but the controller constraints pin meshcore==2.3.23; thaw with the LHPC meshcore constraints bump."
 
 [source."src/loraham-rns-interface"]
 track = "tag"
