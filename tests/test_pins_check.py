@@ -683,7 +683,7 @@ oldpkg==1.0 \\
 REFRESHED = f"""click==8.5.1 \\
     --hash={H3}
 cryptography==50.0.2 \\
-    --hash={H2}
+    --hash={H1}
 newpkg==1.0.0 \\
     --hash={H1}
 """
@@ -712,7 +712,8 @@ def _refresh(tmp: Path, produce: str, pypi=None, rule=RULE):
 def test_lock_refresh_moves_within_the_major(tmp_path):
     f, box, lhpc = _refresh(tmp_path, REFRESHED)
     assert (f.key, f.status) == ("extra.lhpc-libraries", "move") and f.current != f.candidate
-    assert f.detail == "click 8.5.0 -> 8.5.1, + newpkg 1.0.0, - oldpkg"
+    assert f.detail == (
+        "click 8.5.0 -> 8.5.1, cryptography 50.0.2 (new files), + newpkg 1.0.0, - oldpkg")
     compile_ = next(c for c in box.calls if "compile" in c)
     assert "--upgrade" in compile_
     caps = Path(compile_[compile_.index("-c") + 1]).read_text().split()
@@ -743,7 +744,9 @@ def test_a_new_major_is_reported_not_moved(tmp_path):
     f, box, _lhpc = _refresh(tmp_path, REFRESHED, _PyPI(cryptography="51.0.1", click="8.5.1"))
     assert f.notes == "LHPC libraries, newer major not moved (a hand item): cryptography 51.0.1"
     assert "51.0.1" not in f.detail and "major" not in f.detail
-    assert cl.pin_bullets([f]) == ["LHPC libraries: click 8.5.0 -> 8.5.1, + newpkg 1.0.0, - oldpkg"]
+    assert cl.pin_bullets([f]) == [
+        "LHPC libraries: click 8.5.0 -> 8.5.1, cryptography 50.0.2 (new files), "
+        "+ newpkg 1.0.0, - oldpkg"]
     compile_ = next(c for c in box.calls if "compile" in c)
     assert "cryptography>=50.0.2,<51" in Path(compile_[compile_.index("-c") + 1]).read_text()
 
