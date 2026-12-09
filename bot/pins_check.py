@@ -277,7 +277,8 @@ def _digest(entries) -> str:
 def lock_finding(name: str, rule: dict, lhpc: Path, out: Path, remote, runner=None,
                  python=PYTHON, clock=None):
     """One `up.Finding` for LHPC's libraries. `detail` names the moves only (it becomes the
-    release bullet); `notes` carries what only the run summary shows."""
+    release bullet); `notes` carries what only the run summary shows. Track `manual` reports
+    the moves and never moves, as every other input."""
     base = {"key": f"extra.{name}", "track": rule.get("track", "manual")}
     frozen = up.freeze_of(rule, base["key"])[0]
     try:
@@ -287,7 +288,8 @@ def lock_finding(name: str, rule: dict, lhpc: Path, out: Path, remote, runner=No
         old, new = refresh_lock(lhpc, out, runner, python, clock)
     except CheckFailed as exc:
         return up.Finding(status="fault", detail=f"{exc.observed}\n{exc.detail}".strip(), **base)
-    return up.Finding(status="move" if new != old else "at-pin", current=_digest(old),
+    moved = "manual" if base["track"] == "manual" else "move"
+    return up.Finding(status=moved if new != old else "at-pin", current=_digest(old),
                       candidate=_digest(new), detail=lock_changes(old, new),
                       notes=newer_majors(new, remote), **base)
 

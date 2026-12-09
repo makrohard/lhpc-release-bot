@@ -721,6 +721,13 @@ def test_lock_refresh_moves_within_the_major(tmp_path):
     assert (lhpc / "requirements.txt").read_text() == REFRESH_OLD     # examining writes nothing
 
 
+@pytest.mark.parametrize("rule", [{**RULE, "track": "manual"}, {"kind": "lhpc-lock"}])
+def test_a_manual_lock_rule_reports_the_moves_and_never_moves(tmp_path, rule):
+    f, _box, _lhpc = _refresh(tmp_path, REFRESHED, rule=rule)
+    assert (f.status, f.track) == ("manual", "manual") and f.current != f.candidate
+    assert f.detail.startswith("click 8.5.0 -> 8.5.1, ")
+
+
 def test_lock_refresh_at_pin_when_nothing_changed(tmp_path):
     same = REFRESH_OLD.split("\n", 1)[1]                  # pip-compile's output: no header
     f, _box, lhpc = _refresh(tmp_path, same)
