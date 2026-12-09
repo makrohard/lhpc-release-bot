@@ -462,6 +462,7 @@ def _plan_ctx(tmp: Path, monkeypatch):
     monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="": ([moved], {}))
     monkeypatch.setattr(cli, "_check_parent", lambda ctx, frozen: None)
     monkeypatch.setattr(cli, "_claim_the_retry", lambda ctx: None)
+    monkeypatch.setattr(pc, "check_lock", lambda lhpc_, **kw: "requirements.txt is current.")
     return lhpc, _PlanCtx(lhpc)
 
 
@@ -551,7 +552,7 @@ def test_malformed_fetched_metadata_stops_prepare_not_the_catch_all(tmp_path, mo
     assert stop.value.stage == "prepare" and "pyproject.toml is not valid TOML" in stop.value.observed
     assert ctx.saved == []
 
-# ---- A: requirements.lock compared by content ------------------------------------------------
+# ---- A: requirements.txt compared by content -------------------------------------------------
 
 H1, H2, H3 = ("sha256:" + c * 64 for c in "123")
 LOCK = f"""# LHPC's runtime dependencies (a header the bot never writes)
@@ -597,7 +598,7 @@ class _Compile:
 def _with_lock(tmp: Path, text: str) -> Path:
     lhpc = tmp / "lhpc"
     lhpc.mkdir()
-    (lhpc / "requirements.lock").write_text(text)
+    (lhpc / "requirements.txt").write_text(text)
     (lhpc / "pyproject.toml").write_text('[project]\nname = "lhpc"\n')
     return lhpc
 
@@ -605,7 +606,7 @@ def _with_lock(tmp: Path, text: str) -> Path:
 def test_header_order_and_quote_style_are_layout_not_content(tmp_path):
     box = _Compile(COMPILED)
     line = pc.check_lock(_with_lock(tmp_path, LOCK), runner=box)
-    assert line == "requirements.lock is current (compiled with /usr/bin/python3.13, Python 3.13.5)."
+    assert line == "requirements.txt is current (compiled with /usr/bin/python3.13, Python 3.13.5)."
 
 
 @pytest.mark.parametrize("change", [
@@ -617,10 +618,10 @@ def test_a_content_change_stops_with_the_normalized_diff(tmp_path, change):
     lhpc = _with_lock(tmp_path, LOCK)
     with pytest.raises(pc.CheckFailed) as exc:
         pc.check_lock(lhpc, runner=_Compile(COMPILED.replace(*change)))
-    assert exc.value.observed == "requirements.lock on main is not what its pyproject resolves to"
-    assert "--- requirements.lock (main)" in exc.value.detail
-    assert "+++ requirements.lock (regenerated)" in exc.value.detail
-    assert (lhpc / "requirements.lock").read_text() == LOCK      # never written
+    assert exc.value.observed == "requirements.txt on main is not what its pyproject resolves to"
+    assert "--- requirements.txt (main)" in exc.value.detail
+    assert "+++ requirements.txt (regenerated)" in exc.value.detail
+    assert (lhpc / "requirements.txt").read_text() == LOCK      # never written
 
 
 def test_the_compile_argv_runs_outside_the_checkout_on_3_13(tmp_path):
@@ -653,13 +654,16 @@ def test_a_lock_check_that_cannot_judge_stops(tmp_path, what):
 
 def test_a_lock_that_is_not_text_is_the_checks_own_failure(tmp_path):
     lhpc = _with_lock(tmp_path, "")
-    (lhpc / "requirements.lock").write_bytes(b"\xff\xfe")
+    (lhpc / "requirements.txt").write_bytes(b"\xff\xfe")
     box = _Compile(COMPILED)
-    with pytest.raises(pc.CheckFailed, match="requirements.lock cannot be read"):
+    with pytest.raises(pc.CheckFailed, match="requirements.txt cannot be read"):
         pc.check_lock(lhpc, runner=box)
     assert not [c for c in box.calls if "compile" in c]
 
 
-def test_no_lock_on_main_yet_is_a_skip_with_a_line(tmp_path):
+def test_check_lock_fails_when_main_has_no_requirements_txt(tmp_path):
+    """A missing lock stops `prepare` (was a silent skip): LHPC `main` carries it since 0.16.3."""
     box = _Compile(COMPILED)
-    assert "skipped" in pc.check_lock(tmp_path, runner=box) and box.calls == []
+    with pytest.raises(pc.CheckFailed, match="LHPC `main` has no requirements.txt"):
+        pc.check_lock(tmp_path, runner=box)
+    assert box.calls == []                         # nothing compiled

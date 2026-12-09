@@ -1,6 +1,6 @@
 """LHPC's own Python pins, checked in `prepare` before anything is pushed (PLAN-bot-lockregen-NOTE).
 
-The lock check: `requirements.lock` on `main` must be what its pyproject resolves to on the
+The lock check: `requirements.txt` on `main` must be what its pyproject resolves to on the
 interpreter the image runs. It is regenerated outside the checkout and compared by CONTENT — per
 requirement (name, version, environment marker, hashes) — so the file's own header and where
 pip-tools puts the build backend are layout, not a difference. The bot never writes the lock.
@@ -98,7 +98,9 @@ def interpreter(python: str, runner=run, clock=None) -> tuple:
     return exe, version.split()[0]
 
 
-# ---- A: requirements.lock is what its pyproject resolves to -----------------------------------
+# ---- A: requirements.txt is what its pyproject resolves to ------------------------------------
+
+LOCK = "requirements.txt"  # LHPC's lock (`requirements.lock` up to LHPC 0.16.2)
 
 # pip-tools 7.4.1 crashes on pip 25.x ("'function' object has no attribute 'cache_clear'"), so
 # both are pinned. `--no-annotate`: no `# via` lines naming this run's temp path. `--build-deps-for
@@ -143,30 +145,32 @@ def lock_argvs(python: str, venv: Path, out: Path, pyproject: Path) -> list:
 
 def check_lock(lhpc: Path, runner=run, python=PYTHON, clock=None) -> str:
     """A. Returns the summary line; raises CheckFailed on a difference or on any failure."""
-    lock = lhpc / "requirements.lock"
+    lock = lhpc / LOCK
     if not lock.is_file():
-        return "requirements.lock check: skipped, LHPC `main` has no requirements.lock yet."
+        raise CheckFailed(f"LHPC `main` has no {LOCK}",
+                          f"Release LHPC with its lock named {LOCK} (LHPC 0.16.3 or later). "
+                          "Nothing was pushed.")
     clock = clock or Clock()
     exe, version = interpreter(python, runner, clock)
     remedy = ("On `dev`, run the command in the bot's `prepare` (bot/pins_check.py), commit the "
               "lock, release it. Nothing was pushed.")
     with tempfile.TemporaryDirectory(prefix="lhpc-lock-") as t:
-        out = Path(t) / "requirements.lock"
+        out = Path(t) / LOCK
         text = _read(lock, "LHPC `main`")
         committed = lock_entries(text)
         out.write_text(text)                    # pip-compile keeps the versions already there
         for argv in lock_argvs(python, Path(t) / "venv", out, lhpc / "pyproject.toml"):
             r = clock.call(runner, argv, cwd=t)
             if r.returncode != 0:
-                raise CheckFailed("requirements.lock could not be regenerated", remedy,
+                raise CheckFailed(f"{LOCK} could not be regenerated", remedy,
                                   fenced(r.stderr, LOCK_DIFF_MAX))
         regenerated = lock_entries(_read(out, "the regenerated lock"))
     if committed != regenerated:
-        diff = "\n".join(difflib.unified_diff(committed, regenerated, "requirements.lock (main)",
-                                              "requirements.lock (regenerated)", lineterm=""))
-        raise CheckFailed("requirements.lock on main is not what its pyproject resolves to",
+        diff = "\n".join(difflib.unified_diff(committed, regenerated, f"{LOCK} (main)",
+                                              f"{LOCK} (regenerated)", lineterm=""))
+        raise CheckFailed(f"{LOCK} on main is not what its pyproject resolves to",
                           remedy, fenced(diff, LOCK_DIFF_MAX))
-    return f"requirements.lock is current (compiled with {exe}, Python {version})."
+    return f"{LOCK} is current (compiled with {exe}, Python {version})."
 
 
 # ---- B: a moved constraints-pinned checkout still fits its constraints file --------------------

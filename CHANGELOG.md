@@ -4,6 +4,7 @@ Milestones only.
 
 ## Unreleased
 
+- LHPC's lock is read as `requirements.txt` (its name since LHPC 0.16.3); a missing one stops.
 - An untagged or taken version holds the release at plan: a green run with a warning and, in full
   mode, one `degraded release: version` issue, no longer a failed run.
 - src/reticulum, src/lxmf and src/nomadnet follow their release tags (were the branch tips).
