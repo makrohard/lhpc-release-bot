@@ -108,8 +108,11 @@ def stack_inputs(manifest_text: str, stacks, policy: dict) -> dict:
 
 # The non-source inputs, and the stack each belongs to. Small and explicit on purpose: these are
 # the only inputs whose stack cannot be read out of the manifest's own component graph.
+# LHPC's libraries belong to the controller itself: no testlab case names "lhpc", so `decide`
+# never holds them on its own; a person freezes `[extra.lhpc-libraries]`.
 _EXTRA_STACK = {"graywolf": "graywolf",
-                "meshtastic-web": "meshtastic", "meshtastic-cli": "meshtastic"}
+                "meshtastic-web": "meshtastic", "meshtastic-cli": "meshtastic",
+                "lhpc-libraries": "lhpc"}
 
 
 UNATTRIBUTED = re.compile(r"UNATTRIBUTED-FAILURE (?P<case>\S+)")

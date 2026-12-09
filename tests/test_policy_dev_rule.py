@@ -36,7 +36,8 @@ POLICY = {"source": {"src/a": {"track": "tip"},
 
 def test_a_dev_only_rule_neither_stops_the_run_nor_is_examined(seen):
     examined, ctx = seen
-    found, _remote = cli._findings(ctx, _manifest("src/a"), POLICY, _manifest("src/a", "src/new"))
+    found, _remote = cli._findings(ctx, _manifest("src/a"), POLICY, _manifest("src/a", "src/new"),
+                                   lhpc=ctx.work)
     assert examined == ["src/a"] and [f.key for f in found] == ["src/a"]
     assert not any(f.moves for f in found)
 
@@ -44,7 +45,7 @@ def test_a_dev_only_rule_neither_stops_the_run_nor_is_examined(seen):
 def test_without_dev_the_same_rule_stops_the_run(seen):
     _examined, ctx = seen
     with pytest.raises(cli.Stop, match="src/new: in policy.toml, no longer pinned"):
-        cli._findings(ctx, _manifest("src/a"), POLICY, _manifest("src/a"))
+        cli._findings(ctx, _manifest("src/a"), POLICY, _manifest("src/a"), lhpc=ctx.work)
 
 
 # ---- the checker the controller's CI calls (`--manifest PATH`): main is never replaced ----

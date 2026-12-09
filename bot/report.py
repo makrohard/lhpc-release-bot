@@ -37,8 +37,9 @@ def findings_table(findings) -> str:
 
 
 def scope_note() -> str:
-    return ("This run moves git pins, the Graywolf release and the Meshtastic web-client and "
-            "CLI pins — the last two also force a meshtastic binary republish, because the "
+    return ("This run moves git pins, the Graywolf release, LHPC's locked libraries (within "
+            "their major) and the Meshtastic web-client and CLI pins — the last two also force "
+            "a meshtastic binary republish, because the "
             "artifact carries the client's bytes and a record of both versions. The daemon and "
             "RadioLib stay manual, and so does the shared Chat source: the lab substitutes the "
             "daemon Chat talks to, so their proof is the box test matrix.")

@@ -47,6 +47,7 @@ class Finding:
     consumers: tuple = ()
     remote: str = ""
     branch: str = ""
+    notes: str = ""                # the run summary only, never the release bullet
 
     @property
     def moves(self) -> bool:

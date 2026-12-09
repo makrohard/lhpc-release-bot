@@ -124,3 +124,8 @@ why = "a pip version in a build step; the venv is built on the box, but the VERS
 kind = "owned-by-pin"
 owner = "src/meshcom-qemu-raspi"
 why = "the Espressif QEMU tag lives in that pinned repository's own scripts, so its pin moves with it"
+
+[extra.lhpc-libraries]
+kind = "lhpc-lock"
+track = "release"
+why = "LHPC's requirements.txt: each library moves to its newest version inside pyproject's range and its locked major; a newer major is only reported (a hand item)"

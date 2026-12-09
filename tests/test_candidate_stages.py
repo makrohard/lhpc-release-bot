@@ -155,6 +155,65 @@ def test_stage_plan_pushes_the_moves_then_the_changelog_section_alone(planned, o
     assert [ref for _, ref in planned.dispatched] == [att.branch]      # LHPC CI, on the candidate
 
 
+LOCK_OLD = f"""# LHPC's runtime dependencies (a header pip-compile does not write)
+click==8.5.0 \\
+    --hash=sha256:{"1" * 64}
+cryptography==50.0.2 \\
+    --hash=sha256:{"2" * 64}
+"""
+LOCK_NEW = LOCK_OLD.split("\n", 1)[1].replace("click==8.5.0", "click==8.5.1")
+
+
+def test_the_plan_writes_the_refreshed_lock_under_its_header(origin, tmp_path, monkeypatch):
+    """The real `_findings` under `stage_plan` (dry run), faked only below it: LHPC's libraries
+    move like any input, the lock is written under its header, the bullet names the move, and a
+    newer major reaches the run summary only."""
+    side = tmp_path / "side"
+    git("clone", "-q", str(origin), str(side), cwd=tmp_path)
+    git("config", "user.email", "t@example.invalid", cwd=side)
+    git("config", "user.name", "t", cwd=side)
+    write(side, "requirements.txt", LOCK_OLD)
+    git("add", "-A", cwd=side)
+    git("commit", "-q", "-m", "the lock", cwd=side)
+    git("push", "-q", "origin", "HEAD:main", "HEAD:dev", cwd=side)
+
+    def pip(argv, cwd=None, timeout=900):            # the interpreter probe and the pip calls
+        if argv[1:2] == ["-c"]:
+            return subprocess.CompletedProcess(argv, 0, "/usr/bin/python3.13\n3.13.5 (main)\n", "")
+        if "compile" in argv:
+            Path(argv[argv.index("--output-file") + 1]).write_text(LOCK_NEW)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    monkeypatch.setattr(cli.pins, "run", pip)
+    monkeypatch.setattr(cli.up.Remote, "latest_pypi",
+                        staticmethod(lambda package: {"cryptography": "51.0.1"}.get(package, "")))
+    monkeypatch.setattr(cli.up, "examine_extra", lambda name, rule, current, remote: Finding(
+        key=f"extra.{name}", track=rule.get("track", ""), status="at-pin"))
+    monkeypatch.setattr(cli.up, "policy_gaps", lambda *a, **k: [])
+    monkeypatch.setattr(cli.mf, "pinned_sources", lambda text: [])
+    for name, value in (("graywolf_version", ""), ("meshtastic_web", ("", "")),
+                        ("meshtastic_cli", "")):
+        monkeypatch.setattr(cli.mf, name, lambda text, v=value: v)
+    monkeypatch.setattr(cli, "tag_problems", lambda *a, **k: [])
+    monkeypatch.setattr(cli, "_degraded", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "edit_manifest", lambda text, moved, web: text)
+    monkeypatch.setattr(cli.mf, "binary_index", lambda text: "index-v3.json")
+    monkeypatch.setattr(cli.pins, "check_lock", lambda *a, **k: "lock ok")
+    monkeypatch.setattr(cli.pins, "check_constraints", lambda *a, **k: "constraints ok")
+    monkeypatch.setattr(cli, "binary_rebuilds", lambda *a, **k: [])
+    work = tmp_path / "plan"
+    work.mkdir()
+    ctx = _Ctx(origin, work, mode="dry-run")
+    assert cli.stage_plan(ctx) == 0
+    dry = [s for s in ctx.summaries if s.startswith("### Dry run")]
+    assert dry, "nothing moved"
+    assert (work / "loraham-pi-control" / "requirements.txt").read_text() == (
+        LOCK_OLD.split("\n", 1)[0] + "\n" + LOCK_NEW)
+    assert "+click==8.5.1" in dry[0] and "+- LHPC libraries: click 8.5.0 -> 8.5.1" in dry[0]
+    assert "51.0.1" not in dry[0] and "binaries to rebuild: none" in ctx.summaries
+    moved = next(s for s in ctx.summaries if "pin(s) to move" in s)
+    assert "LHPC libraries, newer major not moved (a hand item): cryptography 51.0.1" in moved
+
+
 def _dev_moves(origin, tmp_path, att, files):
     """dev moves on (one commit of `files`), then the release stands on main."""
     side = tmp_path / "side"

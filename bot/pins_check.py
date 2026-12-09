@@ -3,7 +3,8 @@
 The lock check: `requirements.txt` on `main` must be what its pyproject resolves to on the
 interpreter the image runs. It is regenerated outside the checkout and compared by CONTENT — per
 requirement (name, version, environment marker, hashes) — so the file's own header and where
-pip-tools puts the build backend are layout, not a difference. The bot never writes the lock.
+pip-tools puts the build backend are layout, not a difference. The bot rewrites it only through
+its `lhpc-libraries` input, within each library's major.
 
 The constraints check (finding 138): a component whose build installs against
 `{asset}/<name>-constraints.txt` breaks the whole run at prove when its upstream raises a dependency
@@ -16,6 +17,8 @@ raising a floor is a reviewed commit on LHPC's `dev`.
 from __future__ import annotations
 
 import difflib
+import hashlib
+import itertools
 import re
 import subprocess
 import tempfile
@@ -23,6 +26,8 @@ import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import upstream as up
 
 PYTHON = "python3.13"            # the interpreter the image runs (trixie's)
 CONSTRAINTS = re.compile(r"^\{asset\}/(?P<file>[A-Za-z0-9._-]+-constraints\.txt)$")
@@ -136,27 +141,31 @@ def lock_entries(text: str) -> list:
     return sorted(out)
 
 
-def lock_argvs(python: str, venv: Path, out: Path, pyproject: Path) -> list:
+def lock_argvs(python: str, venv: Path, out: Path, pyproject: Path, extra=()) -> list:
     vpy = str(venv / "bin" / "python")
     return [[python, "-m", "venv", str(venv)],
             [vpy, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *LOCK_TOOLS],
-            [vpy, "-m", "piptools", "compile", *COMPILE, "--output-file", str(out), str(pyproject)]]
+            [vpy, "-m", "piptools", "compile", *COMPILE, *extra, "--output-file", str(out),
+             str(pyproject)]]
+
+
+def _committed_lock(lhpc: Path) -> str:
+    if not (lhpc / LOCK).is_file():
+        raise CheckFailed(f"LHPC `main` has no {LOCK}",
+                          f"Release LHPC with its lock named {LOCK} (LHPC 0.16.3 or later). "
+                          "Nothing was pushed.")
+    return _read(lhpc / LOCK, "LHPC `main`")
 
 
 def check_lock(lhpc: Path, runner=run, python=PYTHON, clock=None) -> str:
     """A. Returns the summary line; raises CheckFailed on a difference or on any failure."""
-    lock = lhpc / LOCK
-    if not lock.is_file():
-        raise CheckFailed(f"LHPC `main` has no {LOCK}",
-                          f"Release LHPC with its lock named {LOCK} (LHPC 0.16.3 or later). "
-                          "Nothing was pushed.")
+    text = _committed_lock(lhpc)
     clock = clock or Clock()
     exe, version = interpreter(python, runner, clock)
     remedy = ("On `dev`, run the command in the bot's `prepare` (bot/pins_check.py), commit the "
               "lock, release it. Nothing was pushed.")
     with tempfile.TemporaryDirectory(prefix="lhpc-lock-") as t:
         out = Path(t) / LOCK
-        text = _read(lock, "LHPC `main`")
         committed = lock_entries(text)
         out.write_text(text)                    # pip-compile keeps the versions already there
         for argv in lock_argvs(python, Path(t) / "venv", out, lhpc / "pyproject.toml"):
@@ -171,6 +180,124 @@ def check_lock(lhpc: Path, runner=run, python=PYTHON, clock=None) -> str:
         raise CheckFailed(f"{LOCK} on main is not what its pyproject resolves to",
                           remedy, fenced(diff, LOCK_DIFF_MAX))
     return f"{LOCK} is current (compiled with {exe}, Python {version})."
+
+
+# ---- the refresh: `[extra.<name>]` of kind `lhpc-lock` moves LHPC's libraries -------------------
+# Forward only and never into a new major version (a new major is a hand item): every locked
+# package is constrained to `>=locked,<next major`. pyproject's own ranges still apply. The moved
+# lock is written in the edit and then proved by `check_lock`, like any lock.
+
+def _by_name(entries) -> dict:
+    """`{name: (version, entry)}`; a line `lock_entries` could not parse is its own name."""
+    out = {}
+    for e in entries:
+        head = e.split(" | ", 1)[0].split(" ; ", 1)[0]
+        name, _, ver = head.partition("==")
+        out[name if ver else e] = (ver, e)
+    return out
+
+
+def _major(version: str):
+    m = re.match(r"\d+", version or "")
+    return int(m.group()) if m else None
+
+
+def caps(entries) -> str:
+    """The refresh's constraints file: each locked package at least at its version, below its
+    next major."""
+    lines = []
+    for name, (ver, _e) in sorted(_by_name(entries).items()):
+        major = _major(ver)
+        if major is not None:
+            lines.append(f"{name}>={ver},<{major + 1}")
+    return "\n".join(lines) + "\n"
+
+
+def refresh_lock(lhpc: Path, out: Path, runner=None, python=PYTHON, clock=None) -> tuple:
+    """LHPC's lock recompiled with `--upgrade` under `caps`, into `out/<LOCK>` (outside the
+    checkout). Returns `(old entries, new entries)`; raises CheckFailed on any failure.
+    `runner` defaults to `run`, looked up at call time (the plan stage's test seam)."""
+    runner = runner or run
+    old = lock_entries(_committed_lock(lhpc))
+    clock = clock or Clock()
+    interpreter(python, runner, clock)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "caps.txt").write_text(caps(old))
+    for argv in lock_argvs(python, out / "venv", out / LOCK, lhpc / "pyproject.toml",
+                           extra=("--upgrade", "-c", str(out / "caps.txt"))):
+        r = clock.call(runner, argv, cwd=str(out))
+        if r.returncode != 0:
+            raise CheckFailed(f"{LOCK} could not be refreshed",
+                              "Hold `[extra.lhpc-libraries]` in policy.toml until it compiles.",
+                              fenced(r.stderr, LOCK_DIFF_MAX))
+    return old, lock_entries(_read(out / LOCK, "the refreshed lock"))
+
+
+def lock_changes(old, new) -> str:
+    """The moves, readable: `click 8.5.0 -> 8.5.1`, `cffi 2.1.1 (new files)`, `+ new 1.0`,
+    `- gone`."""
+    a, b = _by_name(old), _by_name(new)
+    out = []
+    for name in sorted(a.keys() | b.keys()):
+        if name not in b:
+            out.append(f"- {name}")
+        elif name not in a:
+            out.append(f"+ {name} {b[name][0]}".rstrip())
+        elif a[name][0] != b[name][0]:
+            out.append(f"{name} {a[name][0]} -> {b[name][0]}")
+        elif a[name][1] != b[name][1]:
+            out.append(f"{name} {b[name][0]} (new files)")
+    return ", ".join(out)
+
+
+def newer_majors(entries, remote) -> str:
+    """Summary-only notes: a newer major on PyPI (never moved), and a read that failed (never a
+    fault: the move does not depend on these reads)."""
+    majors, unread = [], []
+    for name, (ver, _e) in sorted(_by_name(entries).items()):
+        try:
+            latest = remote.latest_pypi(name)
+        except Exception:                                          # noqa: BLE001 (information)
+            unread.append(name)
+            continue
+        if None not in (_major(latest), _major(ver)) and _major(latest) > _major(ver):
+            majors.append(f"{name} {latest}")
+    notes = []
+    if majors:
+        notes.append("LHPC libraries, newer major not moved (a hand item): " + ", ".join(majors))
+    if unread:
+        notes.append("LHPC libraries, newest version not readable this run: " + ", ".join(unread))
+    return "\n".join(notes)
+
+
+def _digest(entries) -> str:
+    return hashlib.sha256("\n".join(entries).encode()).hexdigest()[:12]
+
+
+def lock_finding(name: str, rule: dict, lhpc: Path, out: Path, remote, runner=None,
+                 python=PYTHON, clock=None):
+    """One `up.Finding` for LHPC's libraries. `detail` names the moves only (it becomes the
+    release bullet); `notes` carries what only the run summary shows."""
+    base = {"key": f"extra.{name}", "track": rule.get("track", "manual")}
+    frozen = up.freeze_of(rule, base["key"])[0]
+    try:
+        if frozen:
+            base["current"] = _digest(lock_entries(_committed_lock(lhpc)))
+            return up.Finding(status="frozen", detail=f"held: {frozen}", **base)
+        old, new = refresh_lock(lhpc, out, runner, python, clock)
+    except CheckFailed as exc:
+        return up.Finding(status="fault", detail=f"{exc.observed}\n{exc.detail}".strip(), **base)
+    return up.Finding(status="move" if new != old else "at-pin", current=_digest(old),
+                      candidate=_digest(new), detail=lock_changes(old, new),
+                      notes=newer_majors(new, remote), **base)
+
+
+def write_lock(lhpc: Path, refreshed: Path) -> None:
+    """The refreshed lock into the checkout, under the committed file's leading comment lines
+    (pip-compile writes no header)."""
+    lines = _committed_lock(lhpc).splitlines(keepends=True)
+    head = "".join(itertools.takewhile(lambda ln: ln.startswith("#"), lines))
+    (lhpc / LOCK).write_text(head + _read(refreshed, "the refreshed lock"))
 
 
 # ---- B: a moved constraints-pinned checkout still fits its constraints file --------------------

@@ -459,7 +459,8 @@ def _plan_ctx(tmp: Path, monkeypatch):
     _git("update-ref", "refs/remotes/origin/dev", "HEAD", cwd=lhpc)   # a real clone has dev
     moved = up.Finding(key="src/cli", track="branch", status="move", current="a" * 40,
                        candidate=SHA, remote="https://example.invalid/cli.git")
-    monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="": ([moved], {}))
+    monkeypatch.setattr(cli, "_findings",
+                        lambda ctx, text, policy, dev="", lhpc=None: ([moved], {}))
     monkeypatch.setattr(cli, "_check_parent", lambda ctx, frozen: None)
     monkeypatch.setattr(cli, "_claim_the_retry", lambda ctx: None)
     monkeypatch.setattr(pc, "check_lock", lambda lhpc_, **kw: "requirements.txt is current.")
@@ -667,3 +668,88 @@ def test_check_lock_fails_when_main_has_no_requirements_txt(tmp_path):
     with pytest.raises(pc.CheckFailed, match="LHPC `main` has no requirements.txt"):
         pc.check_lock(tmp_path, runner=box)
     assert box.calls == []                         # nothing compiled
+
+
+# ---- the refresh: LHPC's libraries move inside their major -----------------------------------
+
+REFRESH_OLD = f"""# LHPC's runtime dependencies (a header pip-compile does not write)
+click==8.5.0 \\
+    --hash={H1}
+cryptography==50.0.2 \\
+    --hash={H2}
+oldpkg==1.0 \\
+    --hash={H3}
+"""
+REFRESHED = f"""click==8.5.1 \\
+    --hash={H3}
+cryptography==50.0.2 \\
+    --hash={H2}
+newpkg==1.0.0 \\
+    --hash={H1}
+"""
+RULE = {"kind": "lhpc-lock", "track": "release"}
+
+
+class _PyPI:
+    """`Remote.latest_pypi` per package; an exception value is raised."""
+
+    def __init__(self, **latest):
+        self.latest = latest
+
+    def latest_pypi(self, package):
+        v = self.latest.get(package, "")
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+
+def _refresh(tmp: Path, produce: str, pypi=None, rule=RULE):
+    lhpc, box = _with_lock(tmp, REFRESH_OLD), _Compile(produce)
+    f = pc.lock_finding("lhpc-libraries", rule, lhpc, tmp / "work", pypi or _PyPI(), runner=box)
+    return f, box, lhpc
+
+
+def test_lock_refresh_moves_within_the_major(tmp_path):
+    f, box, lhpc = _refresh(tmp_path, REFRESHED)
+    assert (f.key, f.status) == ("extra.lhpc-libraries", "move") and f.current != f.candidate
+    assert f.detail == "click 8.5.0 -> 8.5.1, + newpkg 1.0.0, - oldpkg"
+    compile_ = next(c for c in box.calls if "compile" in c)
+    assert "--upgrade" in compile_
+    caps = Path(compile_[compile_.index("-c") + 1]).read_text().split()
+    assert caps == ["click>=8.5.0,<9", "cryptography>=50.0.2,<51", "oldpkg>=1.0,<2"]
+    assert (lhpc / "requirements.txt").read_text() == REFRESH_OLD     # examining writes nothing
+
+
+def test_lock_refresh_at_pin_when_nothing_changed(tmp_path):
+    same = REFRESH_OLD.split("\n", 1)[1]                  # pip-compile's output: no header
+    f, _box, lhpc = _refresh(tmp_path, same)
+    assert f.status == "at-pin" and f.detail == "" and f.current == f.candidate
+    assert (lhpc / "requirements.txt").read_text() == REFRESH_OLD
+
+
+def test_a_frozen_lock_rule_is_not_compiled(tmp_path):
+    f, box, _lhpc = _refresh(tmp_path, REFRESHED, rule={**RULE, "freeze": "waiting for x 2"})
+    assert f.status == "frozen" and "waiting for x 2" in f.detail and box.calls == []
+
+
+def test_a_failed_lock_compile_is_a_fault(tmp_path):
+    f, _box, _lhpc = _refresh(tmp_path, "")
+    assert f.status == "fault" and "could not be refreshed" in f.detail
+    assert "no matching dist" in f.detail                          # the compile's stderr
+
+
+def test_a_new_major_is_reported_not_moved(tmp_path):
+    from bot import changelog as cl
+    f, box, _lhpc = _refresh(tmp_path, REFRESHED, _PyPI(cryptography="51.0.1", click="8.5.1"))
+    assert f.notes == "LHPC libraries, newer major not moved (a hand item): cryptography 51.0.1"
+    assert "51.0.1" not in f.detail and "major" not in f.detail
+    assert cl.pin_bullets([f]) == ["LHPC libraries: click 8.5.0 -> 8.5.1, + newpkg 1.0.0, - oldpkg"]
+    compile_ = next(c for c in box.calls if "compile" in c)
+    assert "cryptography>=50.0.2,<51" in Path(compile_[compile_.index("-c") + 1]).read_text()
+
+
+def test_an_unreadable_pypi_read_is_a_note_not_a_fault(tmp_path):
+    f, _box, _lhpc = _refresh(tmp_path, REFRESHED,
+                              _PyPI(click=RuntimeError("cannot read PyPI click: HTTP 500")))
+    assert f.status == "move"
+    assert f.notes == "LHPC libraries, newest version not readable this run: click"

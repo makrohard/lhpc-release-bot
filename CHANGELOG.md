@@ -4,6 +4,8 @@ Milestones only.
 
 ## Unreleased
 
+- The weekly run also moves LHPC's libraries to their newest version inside pyproject's range and
+  their major version; a newer major is reported, never moved.
 - LHPC's lock is read as `requirements.txt` (its name since LHPC 0.16.3); a missing one stops.
 - An untagged or taken version holds the release at plan: a green run with a warning and, in full
   mode, one `degraded release: version` issue, no longer a failed run.

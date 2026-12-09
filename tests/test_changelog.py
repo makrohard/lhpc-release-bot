@@ -345,7 +345,7 @@ def test_a_run_that_moves_nothing_ends_green_without_asking_for_tags(tmp_path, m
     from bot import cli
     from tests.test_pins_check import _plan_ctx
     lhpc, ctx = _plan_ctx(tmp_path, monkeypatch)
-    monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="": ([], {}))
+    monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="", lhpc=None: ([], {}))
     asked = []
     ctx.ref = lambda repo, ref: asked.append(ref) or ("" if ref.startswith("tags/") else "d" * 40)
     assert cli.stage_plan(ctx) == 0
@@ -358,7 +358,7 @@ def test_a_full_run_that_moves_nothing_leaves_the_version_issue_open(tmp_path, m
     from bot import cli
     from tests.test_pins_check import _plan_ctx
     _, ctx = _plan_ctx(tmp_path, monkeypatch)
-    monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="": ([], {}))
+    monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="", lhpc=None: ([], {}))
     ctx.create_issue("bot", "degraded release: version", "", ["degraded"])
     assert ctx.mode == "full" and cli.stage_plan(ctx) == 0
     assert ctx.updated == [] and ctx.posted == []

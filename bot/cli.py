@@ -66,6 +66,7 @@ def base_ref() -> str:
 
 RELEASE_WORKFLOW = "release.yml"
 MANIFEST = "lhpc/data/manifest.example.toml"
+LOCK_OUT = "lhpc-lock"                    # the run's refreshed LHPC lock, under ctx.work
 BOT_URL = "https://github.com/" + BOT
 
 # Required jobs on the candidate commit. A skipped, neutral or missing one is NOT proof: the
@@ -361,7 +362,8 @@ def tag_problems(ctx, current: str, version: str, base_sha: str) -> list:
     return problems
 
 
-def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str = "") -> tuple:
+def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str = "", *,
+              lhpc: Path) -> tuple:
     sources = mf.pinned_sources(manifest_text)
     dev = [s.path for s in mf.pinned_sources(dev_manifest_text)] if dev_manifest_text else []
     gaps = up.policy_gaps(policy, [s.path for s in sources], dev)
@@ -377,7 +379,10 @@ def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str
                "meshtastic-web": mf.meshtastic_web(manifest_text)[0],
                "meshtastic-cli": mf.meshtastic_cli(manifest_text)}
     for name, rule in policy.get("extra", {}).items():
-        found.append(up.examine_extra(name, rule, current.get(name, ""), remote))
+        if rule.get("kind") == "lhpc-lock":         # LHPC's own libraries (bot/pins_check.py)
+            found.append(pins.lock_finding(name, rule, lhpc, ctx.work / LOCK_OUT, remote))
+        else:
+            found.append(up.examine_extra(name, rule, current.get(name, ""), remote))
     return found, remote
 
 
@@ -550,7 +555,7 @@ def stage_plan(ctx: Ctx) -> int:
     policy = up.load_policy(Path(__file__).resolve().parents[1] / "policy.toml")
     # dev's manifest, from the same clone: a rule for a source dev pins and main not yet is valid.
     dev_manifest = git("show", f"origin/dev:{MANIFEST}", cwd=lhpc)
-    found, remote = _findings(ctx, manifest_p.read_text(), policy, dev_manifest)
+    found, remote = _findings(ctx, manifest_p.read_text(), policy, dev_manifest, lhpc=lhpc)
 
     faults = [f for f in found if f.status == "fault"]
     moved = [f for f in found if f.moves]
@@ -562,7 +567,8 @@ def stage_plan(ctx: Ctx) -> int:
                    findings=found, code="input-unjudged")
 
     ctx.summary(rp.summary(found, "No pin has moved" if not moved else
-                           f"{len(moved)} pin(s) to move"))
+                           f"{len(moved)} pin(s) to move",
+                           extra="\n".join(f.notes for f in found if f.notes)))
     if ctx.mode == "full":
         _degraded(ctx, "source", {f.key: f.detail for f in found if f.status == "skipped"},
                   examined={f.key for f in found})
@@ -655,6 +661,8 @@ def stage_plan(ctx: Ctx) -> int:
                    "controller change that adds them first; the pin move is then ordinary.",
                    code="manifest-cannot-carry")            from None
     manifest_p.write_text(text)
+    if any(f.key == "extra.lhpc-libraries" for f in moved):
+        pins.write_lock(lhpc, ctx.work / LOCK_OUT / pins.LOCK)      # proved by check_lock below
 
     bullets = cl.pin_bullets(moved)
     (lhpc / "CHANGELOG.md").write_text(

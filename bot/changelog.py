@@ -153,6 +153,9 @@ def pin_bullets(findings) -> list:
     for f in findings:
         if not f.moves:
             continue
+        if f.key == "extra.lhpc-libraries":            # the moves, readable (bot/pins_check.py)
+            out.append(f"LHPC libraries: {f.detail}")
+            continue
         name = f.key.split("/")[-1]
         if len(f.current) == 40 and len(f.candidate) == 40:
             what = f"{f.current[:9]} -> {f.candidate[:9]}"

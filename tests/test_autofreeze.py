@@ -139,6 +139,16 @@ def test_every_tracked_extra_in_the_real_policy_has_an_owner():
         assert name in af._EXTRA_STACK, f"extra.{name} is tracked but no stack owns it"
 
 
+def test_the_lock_extra_is_never_held_automatically():
+    """LHPC's libraries belong to LHPC itself, a stack no testlab case names: a red release after
+    a lock move is never held by `decide` on its own (a person freezes the input)."""
+    policy = {**POLICY, "extra": {**POLICY["extra"],
+                                  "lhpc-libraries": {"kind": "lhpc-lock", "track": "release"}}}
+    assert "extra.lhpc-libraries" not in af.stack_inputs(MANIFEST, ["meshcore"], policy)
+    keys, why = af.decide(["meshcore"], ["extra.lhpc-libraries"], MANIFEST, policy)
+    assert keys == {} and "moved nothing this run" in why
+
+
 def test_an_owned_input_is_not_held_on_its_own():
     keys = af.stack_inputs(MANIFEST, ["meshtastic"], POLICY)
     assert "extra.qemu-esp" not in keys

@@ -301,7 +301,8 @@ def test_an_unreachable_source_beside_a_move_is_reported_and_the_plan_goes_on(tm
     monkeypatch.setattr(cli, "tag_problems", lambda *a: [])      # its own file: test_changelog
     monkeypatch.setattr(cli, "MANIFEST", cli.MANIFEST.split("/")[-1])
     monkeypatch.setattr(cli, "git", lambda *a, **k: "b" * 40)
-    monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="": (found, None))
+    monkeypatch.setattr(cli, "_findings",
+                        lambda ctx, text, policy, dev="", lhpc=None: (found, None))
     def note(ctx, kind, seen, examined):
         ctx.degraded.append((kind, sorted(seen), sorted(examined)))
     monkeypatch.setattr(cli, "_degraded", note, raising=False)       # absent before the change
