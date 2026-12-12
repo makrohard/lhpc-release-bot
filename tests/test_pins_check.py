@@ -371,8 +371,11 @@ class _Box:
             self.pip_in_empty_dir.append(bool(d and d.is_dir() and not any(d.iterdir())
                                               and (d.parent / "checkout").is_dir()))
             i = argv.index("-c")
-            return pc.run([sys.executable, *argv[1:i], "--no-index", "--find-links",
-                           str(self.wheels), "--disable-pip-version-check", *argv[i:]], cwd=cwd)
+            r = pc.run([sys.executable, *argv[1:i], "--no-index", "--find-links",
+                        str(self.wheels), "--disable-pip-version-check", *argv[i:]], cwd=cwd)
+            if d and d.is_dir():           # what a pip run may leave; the next call must not see it
+                (d / "left-by-pip").write_text("")
+            return r
         raise AssertionError(f"unexpected argv {argv}")
 
 
@@ -412,7 +415,8 @@ def test_a_raised_floor_stops_naming_the_requirement_and_the_pin(tmp_path, pin, 
 
 
 def test_pip_runs_in_an_empty_directory_on_the_check_and_on_the_cause_re_run(tmp_path):
-    # a relative requirement text can then name no local file or directory
+    # a relative requirement text can then name no local file or directory; each pip call gets
+    # its own fresh directory, so the cause re-run never sees what the check's run left (G2 754 N1)
     box = _Box(tmp_path, _checkout(tmp_path))
     for v in ("1.9", "2.0"):
         _wheel(box.wheels, "fixture-core", v)

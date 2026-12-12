@@ -582,13 +582,12 @@ def resolve(python: str, reqs: list, constraints: Path, tmp: Path, extra=(), run
             clock=None, quiet=True):
     """pip's resolver, nothing installed: (returncode, stderr; with quiet=False stdout + stderr,
     where pip prints the conflict's cause). `--` ends pip's options, so no requirement is read
-    as one; pip runs in an empty directory."""
+    as one; each call runs pip in its own fresh empty directory."""
     argv = [python, "-m", "pip", "install", "--dry-run", "--ignore-installed",
             *(["--quiet"] if quiet else []), "--report", str(tmp / "report.json"), *extra, "-c",
             str(constraints), "--", *reqs]
-    cwd = tmp / "pip-cwd"                  # empty: no relative requirement names a local file
-    cwd.mkdir(exist_ok=True)               # the cause re-run uses the same tmp
-    r = (clock or Clock()).call(runner, argv, cwd=str(cwd))
+    cwd = tempfile.mkdtemp(prefix="pip-cwd-", dir=tmp)   # empty: no relative requirement
+    r = (clock or Clock()).call(runner, argv, cwd=cwd)      # names a local file
     return r.returncode, r.stderr if quiet else (r.stdout or "") + (r.stderr or "")
 
 
