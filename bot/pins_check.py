@@ -395,22 +395,30 @@ def declared(base: Path, names: tuple, what: str = "the checkout") -> list:
                                      and all(isinstance(r, str) for r in reqs)):
             raise CheckFailed(f"{what}: pyproject.toml's `[project] dependencies` is not a list "
                               "of strings", hold)
+    source = "pyproject.toml"
     if reqs is None and (base / "requirements.txt").is_file():
+        source = "requirements.txt"
         reqs = [ln.split("#", 1)[0].strip()
                 for ln in _read(base / "requirements.txt", what).splitlines()]
-        # Every option line stops, with no allowlist: pip splits a line with shlex, takes a prefix
-        # of a long option and an attached value (`--pre "-r" f`, `--requiremen=f`, `-rf` all
-        # include f), so no reading here can match pip's. A bump needing one is done by hand.
-        opts = [r for r in reqs if r.startswith("-")]
-        if opts:
-            raise CheckFailed(f"{what}: requirements.txt has an option line this check does not "
-                              f"read ({opts[0]})",
-                              "Hold the pin, or do the bump by hand. Nothing was pushed.")
         reqs = [r for r in reqs if r]
+    by_hand = "Hold the pin, or do the bump by hand. Nothing was pushed."
     if reqs is None:
         raise CheckFailed(f"{what} declares no dependencies statically (no `[project] "
-                          "dependencies`, no requirements.txt)",
-                          "Hold the pin, or do the bump by hand. Nothing was pushed.")
+                          "dependencies`, no requirements.txt)", by_hand)
+    # Every option line stops, in either file, with no allowlist: pip splits a line with shlex,
+    # takes a prefix of a long option and an attached value (`--pre "-r" f`, `--requiremen=f`,
+    # `-rf` all include f), so no reading here can match pip's. A bump needing one is by hand.
+    opts = [r for r in reqs if r.strip().startswith("-")]
+    if opts:
+        raise CheckFailed(f"{what}: {source} has an option line this check does not read "
+                          f"({opts[0]})", by_hand)
+    # A bare URL or path stops too: it names no package this check can pin, and pip would fetch
+    # and build whatever it points at. `name @ url` is not one: it is dropped below (its own pin).
+    direct = [r for r in reqs if "@" not in (h := r.split(";", 1)[0].strip())
+              and ("://" in h or h.startswith((".", "/")))]
+    if direct:
+        raise CheckFailed(f"{what}: {source} has a URL or path requirement this check does not "
+                          f"read ({direct[0]})", by_hand)
     reqs = [r for r in reqs if "@" not in r.split(";", 1)[0]]        # PEP 508 `name @ url`
     if not names:
         return reqs
@@ -480,10 +488,11 @@ def _excludes(req: str, pin: str) -> bool:
 def resolve(python: str, reqs: list, constraints: Path, tmp: Path, extra=(), runner=run,
             clock=None, quiet=True):
     """pip's resolver, nothing installed: (returncode, stderr; with quiet=False stdout + stderr,
-    where pip prints the conflict's cause)."""
+    where pip prints the conflict's cause). `--` ends pip's options, so no requirement is read
+    as one."""
     argv = [python, "-m", "pip", "install", "--dry-run", "--ignore-installed",
             *(["--quiet"] if quiet else []), "--report", str(tmp / "report.json"), *extra, "-c",
-            str(constraints), *reqs]
+            str(constraints), "--", *reqs]
     r = (clock or Clock()).call(runner, argv)
     return r.returncode, r.stderr if quiet else (r.stdout or "") + (r.stderr or "")
 

@@ -158,6 +158,37 @@ def test_an_unread_option_line_is_the_checks_own_failure_not_dropped(tmp_path, l
         pc.declared(tmp_path, ())
 
 
+@pytest.mark.parametrize("source", ["pyproject.toml", "requirements.txt"])
+@pytest.mark.parametrize("line, stops", [
+    ("--extra-index-url=https://y.invalid", "an option line"),
+    ("https://x.invalid/evil-1.0.tar.gz", "a URL or path requirement"),
+    ("./evil", "a URL or path requirement"),
+    ("/abs/evil-1.0.tar.gz", "a URL or path requirement"),
+])
+def test_an_option_url_or_path_requirement_stops_in_either_source(tmp_path, source, line, stops):
+    # pip reads such a pyproject string as an option, or fetches and builds what a URL or path
+    # points at, so neither may reach pip's argv
+    if source == "pyproject.toml":
+        (tmp_path / source).write_text(
+            f'[project]\nname = "x"\ndependencies = ["aiohttp>=3.13.3", "{line}"]\n')
+    else:
+        (tmp_path / source).write_text(f"aiohttp>=3.13.3\n{line}\n")
+    with pytest.raises(pc.CheckFailed, match=rf"{source} has {stops} this check does not read \("
+                                             + re.escape(line) + r"\)"):
+        pc.declared(tmp_path, ())
+
+
+@pytest.mark.parametrize("source", ["pyproject.toml", "requirements.txt"])
+def test_a_named_direct_url_is_still_dropped_not_stopped(tmp_path, source):
+    line = "pkg @ git+https://x.invalid/pkg"
+    if source == "pyproject.toml":
+        (tmp_path / source).write_text(
+            f'[project]\nname = "x"\ndependencies = ["aiohttp>=3.13.3", "{line}"]\n')
+    else:
+        (tmp_path / source).write_text(f"aiohttp>=3.13.3\n{line}\n")
+    assert pc.declared(tmp_path, ()) == ["aiohttp>=3.13.3"]
+
+
 @pytest.mark.parametrize("req,pin,excludes", [
     ("fixture-core>=2.0", "fixture-core==1.9", True),
     ("fixture-core>=1.0", "fixture-core==1.9", False),
@@ -343,7 +374,7 @@ def test_the_resolve_argv_and_what_is_not_resolved(tmp_path):
     report = pips[0][pips[0].index("--report") + 1]
     assert pips[0][1:] == ["-m", "pip", "install", "--dry-run", "--ignore-installed", "--quiet",
                            "--report", report, "-c",
-                           str(lhpc / "lhpc" / "data" / "cli-constraints.txt"),
+                           str(lhpc / "lhpc" / "data" / "cli-constraints.txt"), "--",
                            "fixture-core>=2.0"]
     assert not report.startswith(str(lhpc))     # nothing is written into the checkout
     fetch = next(c for c in box.calls if "fetch" in c)
