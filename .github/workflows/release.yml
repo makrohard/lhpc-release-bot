@@ -59,8 +59,8 @@ env:
   # pushes to `main` regardless and refuses when `main` is not the commit it captured, so a run
   # based on anything else can prove a freeze and can never publish.
   LHPC_REF: ${{ inputs.lhpc_ref }}
-  AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
-  GITHUB_TOKEN: ${{ github.token }}
+  # AUTO_RELEASE_TOKEN and GITHUB_TOKEN are no workflow-level env: each `python -m bot.cli` step
+  # names them, so no action step (checkout, setup-python) ever holds them.
 
 jobs:
   plan:
@@ -103,6 +103,9 @@ jobs:
             3.12
       - id: plan
         run: python -m bot.cli plan
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   build:
     # The first change to the world outside this repository. ONE STACK PER JOB: each gets its
@@ -128,6 +131,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli build
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   prove:
     needs: [plan, build]
@@ -142,6 +148,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli prove
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   release:
     # THE COMMIT POINT. After this job succeeds the controller release exists and boxes will
@@ -161,6 +170,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli release
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   integrate:
     # Bringing the patch back to `dev` is not part of the release: its failure leaves an open
@@ -184,6 +196,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli integrate
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   image:
     needs: [plan, release, integrate]
@@ -202,6 +217,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli image
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   finalize:
     # The ONE place an attempt is closed. Neither the image nor the integration may decide the
@@ -224,6 +242,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli finalize
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   recover:
     # Runs when a stage BEFORE the commit point failed, and for an explicit `recover` dispatch.
@@ -257,6 +278,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli recover --attempt "${ATTEMPT_RUN_ID}"
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   finish-integrate:
     # An attempt can owe INTEGRATION as well as its image — a PR call that failed, or a
@@ -277,6 +301,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli integrate
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   finish-image:
     # `finish`: the controller release stands and its image is owed. It never makes a new
@@ -295,6 +322,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli image
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   finish-close:
     # Closing an attempt an `finish` repair completed — same finalizer, same rule: only when
@@ -316,6 +346,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli finalize
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   web:
     # The Meshtastic web client's two channels (bot/web.py): on the Monday run after every other
@@ -340,6 +373,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli web ${{ inputs.mode == 'web-dry-run' && '--dry-run' || '' }}
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   heartbeat:
     # The maintainer's Q2: GitHub disables this schedule after 60 days without activity in the
@@ -358,3 +394,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m bot.cli heartbeat
+        env:
+          AUTO_RELEASE_TOKEN: ${{ secrets.AUTO_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}

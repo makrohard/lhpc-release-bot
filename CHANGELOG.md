@@ -4,6 +4,7 @@ Milestones only.
 
 ## Unreleased
 
+- The tokens reach only the steps that run the bot, no longer the whole workflow.
 - The weekly run also moves LHPC's libraries to their newest version inside pyproject's range and
   their major version; a newer major is reported, never moved.
 - LHPC's lock is read as `requirements.txt` (its name since LHPC 0.16.3); a missing one stops.

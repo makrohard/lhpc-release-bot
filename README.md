@@ -397,6 +397,9 @@ else, and reports its expiry in the summary and in every issue. This repository'
 `GITHUB_TOKEN` writes the attempt and failure issues, so a run whose release token has expired
 can still say that is what happened.
 
+Both tokens are given only to the steps that run the bot (`python -m bot.cli ...`), never to the
+whole workflow, so no action step (checkout, setup-python) holds them.
+
 ## Working on the bot
 
 ```sh

@@ -142,3 +142,14 @@ def test_an_unexpected_error_in_a_stage_takes_the_generic_report_and_is_raised(m
         cli.main(["plan"])
     assert len(reported) == 1 and "unexpected RuntimeError" in reported[0].observed
     assert reported[0].code == "", "an unnamed cause is never merged"
+
+
+def test_the_tokens_reach_the_bots_own_steps_only():
+    # no workflow-level token, so no action step (checkout, setup-python) holds one
+    wf = _release()
+    tokens = {"AUTO_RELEASE_TOKEN", "GITHUB_TOKEN"}
+    assert not tokens & set(wf["env"])
+    steps = [s for job in wf["jobs"].values() for s in job["steps"]]
+    bot = [s for s in steps if str(s.get("run", "")).startswith("python -m bot.cli ")]
+    assert len(bot) == 13 and all(tokens <= set(s.get("env", {})) for s in bot)
+    assert all(not tokens & set(s.get("env", {})) for s in steps if "uses" in s)
