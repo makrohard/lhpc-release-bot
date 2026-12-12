@@ -33,14 +33,20 @@ LABEL = "auto-freeze"
 # A parent cannot tell a dispatch that was never sent from one whose reply was lost, so it does
 # not try: it asks the incident whether a child has claimed the retry, and only one can.
 CLAIM = "auto-freeze-claim: run "
+# The account the workflow's GITHUB_TOKEN writes as, which posts every claim (`ctx.bot_gh`). The
+# repo is public: anybody may comment, and a report may quote a claim; neither is one.
+CLAIMER = "github-actions[bot]"
 
 
 def claimed_by(comments) -> str:
-    """The run id that claimed this incident's retry, or ""."""
+    """The run id that claimed this incident's retry, or "": the first comment by CLAIMER that
+    starts with CLAIM and a run id."""
     for c in comments:
-        body = (c.get("body") or "")
-        if CLAIM in body:
-            return body.split(CLAIM, 1)[1].split()[0].strip()
+        body = c.get("body") or ""
+        run = body[len(CLAIM):].split(maxsplit=1)[:1]
+        if ((c.get("user") or {}).get("login") == CLAIMER and body.startswith(CLAIM)
+                and run and run[0].isdigit()):
+            return run[0]
     return ""
 
 

@@ -144,6 +144,30 @@ def test_an_unexpected_error_in_a_stage_takes_the_generic_report_and_is_raised(m
     assert reported[0].code == "", "an unnamed cause is never merged"
 
 
+def test_a_retry_comment_keeps_a_fenced_stop_text_in_its_fence(monkeypatch):
+    # the pins job's stop text is fenced; glued to the comment's first line its fence would not
+    # open and the untrusted text would render as Markdown on the public incident
+    from bot import pins_check as pc
+    observed = pc.fenced("[click](https://x.example) @someone", pc.LOCK_DIFF_MAX)
+    posted = []
+
+    class Gh:
+        def comment(self, repo, number, body):
+            posted.append(body)
+
+    class C:
+        run_id, retry_of, retry_incident, bot_gh, work = "1001", "100", 42, Gh(), "/nonexistent"
+    monkeypatch.setattr(cli, "Ctx", C)
+    monkeypatch.setattr(cli, "_report_stop", lambda ctx, stop: False)
+
+    def stops(ctx):
+        raise cli.Stop("prepare", observed, "hold")
+    monkeypatch.setattr(cli, "stage_plan", stops)
+    assert cli.main(["plan"]) == 1
+    assert posted == [f"Retry 1001: stopped at prepare —\n\n{observed}"]
+    assert [ln for ln in posted[0].splitlines() if "`" in ln] == ["```", "```"]
+
+
 def test_the_tokens_reach_the_bots_own_steps_only():
     # no workflow-level token, so no action step (checkout, setup-python) holds one
     wf = _release()

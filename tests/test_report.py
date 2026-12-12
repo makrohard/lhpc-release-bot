@@ -91,7 +91,7 @@ class _Store:
         self.notes[number].append(body)
 
     def comments(self, repo, number):
-        return [{"body": b} for b in self.notes[number]]
+        return [{"body": b, "user": {"login": "github-actions[bot]"}} for b in self.notes[number]]
 
     def update_issue(self, repo, number, **fields):
         self.issues[number].update(fields)
@@ -209,6 +209,17 @@ def test_another_version_or_another_reason_is_another_issue():
     cli._report_stop(_StopCtx(store, "102", version="0.12.12"), _plan_stop())
     cli._report_stop(_StopCtx(store, "103", version="0.12.12"), _plan_stop("baseline-red"))
     assert list(_open(store)) == [1, 2, 3] and not any(store.notes.values())
+
+
+def test_a_report_quoting_another_reports_marker_is_not_its_holder():
+    # a stop's diagnostics can carry untrusted text; only the marker line the bot appends counts
+    store = _StopStore()
+    marker = "<!--auto-release:stop:plan:0.12.11:version-taken-->"
+    store.create_issue(cli.BOT, "stopped at prepare", f"diag:\n```\n{marker}\n```\n\n<!--auto-release:7-->\n",
+                       ["auto-release"])
+    cli._report_stop(_StopCtx(store, "101", version="0.12.11"), _plan_stop())
+    assert list(_open(store)) == [1, 2] and not store.notes.get(1)
+    assert store.issues[2]["body"].rstrip().endswith(marker)
 
 
 def test_the_blocked_release_stop_is_keyed_as_observe_with_no_version():

@@ -60,7 +60,8 @@ env:
   # based on anything else can prove a freeze and can never publish.
   LHPC_REF: ${{ inputs.lhpc_ref }}
   # AUTO_RELEASE_TOKEN and GITHUB_TOKEN are no workflow-level env: each `python -m bot.cli` step
-  # names them, so no action step (checkout, setup-python) ever holds them.
+  # names them, so no action step (checkout, setup-python) holds the release token (checkout
+  # uses the job's own GITHUB_TOKEN by default).
 
 jobs:
   pins:

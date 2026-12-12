@@ -35,6 +35,12 @@ CONSTRAINTS = re.compile(r"^\{asset\}/(?P<file>[A-Za-z0-9._-]+-constraints\.txt)
 RUNTIME_SRC = re.compile(r"^\{runtime\}/(?P<path>src/[A-Za-z0-9._-]+)$")
 NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 NAMED_URL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*@")   # PEP 508 `name @ url`
+# The only declared form pip may get (before a `;` marker): a PEP 508 name, extras, versions.
+_OP = r"(?:===|~=|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+"
+REQUIREMENT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*(?:\[[A-Za-z0-9._,\s-]*\])?"
+                         rf"\s*(?:\(?\s*{_OP}(?:\s*,\s*{_OP})*\s*\)?)?")
+ARCHIVE = (".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz",
+           ".tar.lz", ".tlz", ".tar.lzma")             # a file name pip would install, not a name
 CONFLICT_MAX = 4000
 
 
@@ -103,12 +109,12 @@ def interpreter(python: str, runner=run, clock=None) -> tuple:
                                          "import sys; print(sys.executable); print(sys.version)"])
     if r.returncode != 0:
         raise CheckFailed(f"`{python}` cannot be run: {r.stderr.strip()[:300]}",
-                          "Give the plan job a Python 3.13 (`actions/setup-python`).")
+                          "Give the `pins` job a Python 3.13 (`actions/setup-python`).")
     exe, _, version = r.stdout.strip().partition("\n")
     if not version.startswith("3.13."):
         raise CheckFailed(f"`{python}` is {exe} (Python {version.split()[0] if version else '?'}),"
                           " not Python 3.13, the interpreter the image runs",
-                          "Give the plan job a Python 3.13 (`actions/setup-python`).")
+                          "Give the `pins` job a Python 3.13 (`actions/setup-python`).")
     return exe, version.split()[0]
 
 
@@ -473,11 +479,11 @@ def declared(base: Path, names: tuple, what: str = "the checkout") -> list:
     if opts:
         raise CheckFailed(f"{what}: {source} has an option line this check does not read "
                           f"({opts[0]})", by_hand)
-    # A bare URL or path stops too (`git+https://…/pkg.git@v1.0` included): it names no package
-    # this check can pin, and pip would fetch and build whatever it points at. A named URL
-    # (`name @ url`) is not one: it is dropped below (its own pin).
+    # Any other line that is not a package name with versions stops too (a URL, a path, an
+    # archive): it names no package this check can pin, and pip would fetch and build whatever it
+    # points at. A named URL (`name @ url`) is not one: it is dropped below (its own pin).
     direct = [r for r in reqs if not NAMED_URL.match(h := r.split(";", 1)[0].strip())
-              and ("://" in h or h.startswith((".", "/")))]
+              and (not REQUIREMENT.fullmatch(h) or h.lower().endswith(ARCHIVE))]
     if direct:
         raise CheckFailed(f"{what}: {source} has a URL or path requirement this check does not "
                           f"read ({direct[0]})", by_hand)

@@ -90,7 +90,7 @@ proved.
 
 | stage | what it changes | what stops it |
 |---|---|---|
-| pins | nothing (no token, read-only): reads upstream, refreshes LHPC's lock and, when the run may push and something moved, makes the plan's edit and runs both Python pin checks below on it; its one output goes to the plan | only an unexpected failure (the plan then stops: `pins-job`) |
+| pins | nothing (no release token; a read-only `GITHUB_TOKEN`): reads upstream, refreshes LHPC's lock and, when the run may push and something moved, makes the plan's edit and runs both Python pin checks below on it; its one output goes to the plan | only an unexpected failure (the plan then stops: `pins-job`) |
 | plan | pushes a candidate branch | the `pins` job failed or its output is unreadable (`pins-job`), upstream or LHPC moved between the two jobs (`pins-stale`), or its refreshed lock is not only the libraries already locked, at their committed majors and markers, plain release versions, sha256 hashes (`pins-lock`) — these three in every mode; no access, an unresolved earlier attempt, a policy gap, an upstream fault, nothing moved, a moved component whose new commit requires what its LHPC constraints file does not allow (resolved with pip on Python 3.13 from its declared names only: an option, URL or path line in its pyproject or `requirements.txt` stops; the stop names the requirement and the pin when that pair can be proven, otherwise it carries pip's diagnostics; the bot never edits a constraints file), or LHPC's `requirements.txt` that is not what its pyproject resolves to on Python 3.13 (compared by content: name, version, marker, hashes; the bot rewrites it only through its `lhpc-libraries` input, within each library's major); these two are checked in `pins` and stop here, after the edit, never in `watch-only` |
 | build | publishes the candidate binaries: each moved stack once per target it already has in `index-v3.json` (the Pi's and every PC target), the targets side by side | the Pi's build, its smoke test or its clean-runtime test; a PC target's failure is noted and flagged, never a stop |
 | prove | nothing; it also starts the PC image's gate runs (`install-pc.yml`, and beside the release lane the test lab with `pc_verify`, a run of its own), and a gate job that is not `success` on the candidate marks the PC image withheld in the attempt issue, never a stop | any required job on the candidate that is not `success`, or any release-lane case the candidate requires by name that did not pass — missing and skipped included |
@@ -400,14 +400,16 @@ else, and reports its expiry in the summary and in every issue. This repository'
 `GITHUB_TOKEN` writes the attempt and failure issues, so a run whose release token has expired
 can still say that is what happened.
 
-Both tokens are given only to the steps that run the bot (`python -m bot.cli ...`), never to the
-whole workflow, so no action step (checkout, setup-python) holds them.
+Both tokens are set as env only on the steps that run the bot (`python -m bot.cli ...`), never
+on the whole workflow, so no action step (checkout, setup-python) holds the release token;
+checkout still uses the job's own `GITHUB_TOKEN`, as it does by default.
 
 The release token never reaches the `pins` job, the only place that builds or installs
 third-party code (LHPC's lock refresh and the Python pin checks; a source package may still be
 built there, never in a job that holds the token). The plan reads that job's output as
 untrusted: it writes LHPC's lock only from entries it checked, builds the release note from
-them and its own policy, and shows the job's texts fenced; the runner takes no workflow command from them.
+them and its own policy, and shows the job's texts fenced; the runner takes no workflow
+command from them.
 
 ## Working on the bot
 

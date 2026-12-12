@@ -3198,7 +3198,8 @@ def main(argv=None) -> int:
             ctx.summary(f"## Stopped at {stop.stage} (unchanged, already reported)\n\n"
                         f"{stop.observed}\n\n{stop.next_action}")
             return 1
-        report_retry_outcome(ctx, f"stopped at {stop.stage} — {stop.observed}")
+        # its own paragraph: a fenced text opens its fence only at a line start
+        report_retry_outcome(ctx, f"stopped at {stop.stage} —\n\n{stop.observed}")
         if _report_stop(ctx, stop) and stop.recovery:
             _remember_report(ctx, *stop.recovery)
         return 1
@@ -3318,8 +3319,9 @@ def _file_report(ctx: Ctx, marker: str, title: str, body: str) -> None:
     text = body + f"\n{marker}\n"
 
     def holders() -> set:
+        # the marker is the body's last line (`text`); a report quoting it is no holder
         return {i["number"] for i in ctx.bot_gh.open_issues(BOT, "auto-release")
-                if marker in (i.get("body") or "")}
+                if (i.get("body") or "").rstrip().rpartition("\n")[2].strip() == marker}
 
     found = holders()
     own = 0 if found else ctx.bot_gh.create_issue(BOT, title, text, ["auto-release"])["number"]

@@ -251,7 +251,7 @@ class _Store:
         self.notes[number].append(body)
 
     def comments(self, repo, number):
-        return [{"body": b} for b in self.notes[number]]
+        return [{"body": b, "user": {"login": "github-actions[bot]"}} for b in self.notes[number]]
 
     def update_issue(self, repo, number, **fields):
         self.issues[number].update(fields)

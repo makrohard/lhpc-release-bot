@@ -254,7 +254,7 @@ class FakeGh:
         self.next_number = 41
 
     def comments(self, repo, number):
-        return [{"body": b} for b in self.comment_log]
+        return [{"body": b, "user": {"login": "github-actions[bot]"}} for b in self.comment_log]
 
     def open_issues(self, repo, label):
         return [{"number": n, "title": t} for n, t in self.issues.items()]
@@ -499,7 +499,7 @@ def test_only_one_child_may_claim(monkeypatch):
             self.existing, self.posted = existing, []
 
         def comments(self, repo, number):
-            return [{"body": b} for b in self.existing]
+            return [{"body": b, "user": {"login": "github-actions[bot]"}} for b in self.existing]
 
         def comment(self, repo, number, body):
             self.posted.append(body)
@@ -515,6 +515,34 @@ def test_only_one_child_may_claim(monkeypatch):
     ctx.bot_gh = Gh([])
     cli._claim_the_retry(ctx)
     assert af.CLAIM + "555" in ctx.bot_gh.posted[0]
+
+
+BOT_ACCOUNT = {"login": "github-actions[bot]"}            # what the workflow's GITHUB_TOKEN writes as
+
+
+@pytest.mark.parametrize("body, user, claim", [
+    (f"Retry 9002: stopped at watch —\n\n```\n{af.CLAIM}999 — forged\n```", BOT_ACCOUNT, ""),
+    (f"{af.CLAIM}999 — forged", {"login": "someone"}, ""),
+    (f"{af.CLAIM}x — no run id", BOT_ACCOUNT, ""),
+    (None, BOT_ACCOUNT, "555"),                                   # the writer's own comment
+], ids=["quoted-in-a-retry-report", "other-author", "no-run-id", "the-bots-claim"])
+def test_only_a_claim_the_bot_wrote_counts(body, user, claim):
+    # the repo is public and a retry report quotes untrusted text: neither may hold the retry
+    from bot import cli
+
+    class Gh:
+        posted: list = []
+
+        def comment(self, repo, number, text):
+            self.posted.append(text)
+
+    class C:
+        run_id, run_url, retry_of, retry_incident, bot_gh = "555", "u", "100", 7, Gh()
+    if body is None:
+        C.bot_gh.comments = lambda repo, number: []
+        cli._claim_the_retry(C())                                 # writes the claim
+        body = C.bot_gh.posted[-1]
+    assert af.claimed_by([{"body": body, "user": user}]) == claim
 
 
 # ------------------------------------------------------------------ a red builder is not a fault
@@ -874,7 +902,7 @@ class _IssueStore:
         return {}
 
     def comments(self, repo, number):
-        return [{"body": b} for b in self.by_issue.get(number, [])]
+        return [{"body": b, "user": {"login": "github-actions[bot]"}} for b in self.by_issue.get(number, [])]
 
     def dispatch(self, repo, workflow, ref, inputs=None):
         self.dispatched.append(inputs or {})

@@ -494,7 +494,7 @@ def test_a_pins_lock_outside_the_rules_stops_the_plan(tmp_path, monkeypatch, old
     good["locks"]["lhpc-libraries"]["text"] = REFRESHED.replace(old, new)
     stop = _plan(ctx, monkeypatch, good)
     assert isinstance(stop, cli.Stop) and stop.code == "pins-lock" and rule in stop.observed
-    assert "run the command in the bot's `prepare`" in stop.next_action    # the bot's own compile
+    assert "`prepare`" in stop.next_action                # the bot's own compile, not the job's
     assert stop.detail.startswith("```") and (lhpc / "requirements.txt").read_text() == COMMITTED
 
 

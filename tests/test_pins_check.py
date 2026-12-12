@@ -167,6 +167,10 @@ def test_an_unread_option_line_is_the_checks_own_failure_not_dropped(tmp_path, l
     ("/abs/evil-1.0.tar.gz", "a URL or path requirement"),
     ("git+https://x.invalid/pkg.git@v1.0", "a URL or path requirement"),       # bare VCS + @ref
     ("git+https://git@x.invalid/pkg.git", "a URL or path requirement"),        # user@host
+    ("vendor/pkg", "a URL or path requirement"),                              # relative path
+    ("vendor/pkg-1.0.tar.gz", "a URL or path requirement"),
+    ("file:vendor/pkg", "a URL or path requirement"),
+    ("pkg-1.0-py3-none-any.whl", "a URL or path requirement"),                # an archive name
 ])
 def test_an_option_url_or_path_requirement_stops_in_either_source(tmp_path, source, line, stops):
     # pip reads such a pyproject string as an option, or fetches and builds what a URL or path
@@ -176,9 +180,30 @@ def test_an_option_url_or_path_requirement_stops_in_either_source(tmp_path, sour
             f'[project]\nname = "x"\ndependencies = ["aiohttp>=3.13.3", "{line}"]\n')
     else:
         (tmp_path / source).write_text(f"aiohttp>=3.13.3\n{line}\n")
-    with pytest.raises(pc.CheckFailed, match=rf"{source} has {stops} this check does not read \("
-                                             + re.escape(line) + r"\)"):
+    with pytest.raises(pc.CheckFailed) as got:
         pc.declared(tmp_path, ())
+    assert source in got.value.observed and stops in got.value.observed
+    assert f"({line})" in got.value.observed and "by hand" in got.value.next_action
+
+
+@pytest.mark.parametrize("source", ["pyproject.toml", "requirements.txt"])
+def test_package_names_with_extras_versions_and_markers_reach_pip(tmp_path, source):
+    lines = ["aiohttp>=3.13.3", "click[x,y] >=8.0, <9", "tomli==2.2.1 ; python_version < '3.11'",
+             "pkg (>=1.0)", "zope.interface~=7.0", "requests"]
+    if source == "pyproject.toml":
+        (tmp_path / source).write_text("[project]\nname = \"x\"\ndependencies = ["
+                                       + ", ".join(f'"{ln}"' for ln in lines) + "]\n")
+    else:
+        (tmp_path / source).write_text("\n".join(lines) + "\n")
+    assert pc.declared(tmp_path, ()) == lines
+
+
+def test_a_wrong_interpreter_names_the_pins_job_as_the_one_to_fix():
+    def py312(argv, *a, **k):
+        return subprocess.CompletedProcess(argv, 0, "/usr/bin/python3.12\n3.12.1 (main)\n", "")
+    with pytest.raises(pc.CheckFailed) as got:
+        pc.interpreter("python3", runner=py312)
+    assert "the `pins` job" in got.value.next_action
 
 
 @pytest.mark.parametrize("source", ["pyproject.toml", "requirements.txt"])
