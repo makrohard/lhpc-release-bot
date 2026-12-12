@@ -34,6 +34,7 @@ PYTHON = "python3.13"            # the interpreter the image runs (trixie's)
 CONSTRAINTS = re.compile(r"^\{asset\}/(?P<file>[A-Za-z0-9._-]+-constraints\.txt)$")
 RUNTIME_SRC = re.compile(r"^\{runtime\}/(?P<path>src/[A-Za-z0-9._-]+)$")
 NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+NAMED_URL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*@")   # PEP 508 `name @ url`
 CONFLICT_MAX = 4000
 
 
@@ -470,14 +471,15 @@ def declared(base: Path, names: tuple, what: str = "the checkout") -> list:
     if opts:
         raise CheckFailed(f"{what}: {source} has an option line this check does not read "
                           f"({opts[0]})", by_hand)
-    # A bare URL or path stops too: it names no package this check can pin, and pip would fetch
-    # and build whatever it points at. `name @ url` is not one: it is dropped below (its own pin).
-    direct = [r for r in reqs if "@" not in (h := r.split(";", 1)[0].strip())
+    # A bare URL or path stops too (`git+https://…/pkg.git@v1.0` included): it names no package
+    # this check can pin, and pip would fetch and build whatever it points at. A named URL
+    # (`name @ url`) is not one: it is dropped below (its own pin).
+    direct = [r for r in reqs if not NAMED_URL.match(h := r.split(";", 1)[0].strip())
               and ("://" in h or h.startswith((".", "/")))]
     if direct:
         raise CheckFailed(f"{what}: {source} has a URL or path requirement this check does not "
                           f"read ({direct[0]})", by_hand)
-    reqs = [r for r in reqs if "@" not in r.split(";", 1)[0]]        # PEP 508 `name @ url`
+    reqs = [r for r in reqs if not NAMED_URL.match(r.strip())]       # PEP 508 `name @ url`
     if not names:
         return reqs
     want = {canonical(n) for n in names}

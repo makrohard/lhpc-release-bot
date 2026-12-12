@@ -165,6 +165,8 @@ def test_an_unread_option_line_is_the_checks_own_failure_not_dropped(tmp_path, l
     ("https://x.invalid/evil-1.0.tar.gz", "a URL or path requirement"),
     ("./evil", "a URL or path requirement"),
     ("/abs/evil-1.0.tar.gz", "a URL or path requirement"),
+    ("git+https://x.invalid/pkg.git@v1.0", "a URL or path requirement"),       # bare VCS + @ref
+    ("git+https://git@x.invalid/pkg.git", "a URL or path requirement"),        # user@host
 ])
 def test_an_option_url_or_path_requirement_stops_in_either_source(tmp_path, source, line, stops):
     # pip reads such a pyproject string as an option, or fetches and builds what a URL or path
@@ -180,8 +182,9 @@ def test_an_option_url_or_path_requirement_stops_in_either_source(tmp_path, sour
 
 
 @pytest.mark.parametrize("source", ["pyproject.toml", "requirements.txt"])
-def test_a_named_direct_url_is_still_dropped_not_stopped(tmp_path, source):
-    line = "pkg @ git+https://x.invalid/pkg"
+@pytest.mark.parametrize("line", ["pkg @ git+https://x.invalid/pkg",
+                                  "pkg[a,b] @ https://x.invalid/p.tar.gz ; python_version >= '3'"])
+def test_a_named_direct_url_is_still_dropped_not_stopped(tmp_path, source, line):
     if source == "pyproject.toml":
         (tmp_path / source).write_text(
             f'[project]\nname = "x"\ndependencies = ["aiohttp>=3.13.3", "{line}"]\n')
