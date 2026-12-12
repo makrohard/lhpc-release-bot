@@ -7,6 +7,7 @@ attempt's base. The upstream scan, LHPC's pin contract and its Python checks are
 whether a candidate exists, not how its commits are shaped. Real git, a real bare origin."""
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -16,6 +17,7 @@ import pytest
 from bot import cli
 from bot.attempt import Attempt
 from bot.upstream import Finding
+from tests.conftest import run_pins_job
 
 
 def git(*args, cwd):
@@ -139,6 +141,7 @@ def planned(origin, tmp_path, monkeypatch):
     work = tmp_path / "plan"
     work.mkdir()
     ctx = _Ctx(origin, work)
+    run_pins_job(ctx, monkeypatch)
     assert cli.stage_plan(ctx) == 0
     return ctx
 
@@ -203,6 +206,7 @@ def test_the_plan_writes_the_refreshed_lock_under_its_header(origin, tmp_path, m
     work = tmp_path / "plan"
     work.mkdir()
     ctx = _Ctx(origin, work, mode="dry-run")
+    run_pins_job(ctx, monkeypatch)
     assert cli.stage_plan(ctx) == 0
     dry = [s for s in ctx.summaries if s.startswith("### Dry run")]
     assert dry, "nothing moved"
@@ -377,3 +381,285 @@ def test_a_dev_that_conflicts_gets_the_candidate_itself_as_the_pull_request(plan
     assert git("rev-parse", f"refs/heads/{branch}", cwd=origin) == att.candidate_sha
     assert ctx.att.integration == "pr:41"
 
+
+
+# ---- the token-free `pins` job and the plan that reads its output as untrusted -------------------
+
+def _h(c: str) -> str:
+    return "sha256:" + c * 64
+
+
+COMMITTED = f"""# LHPC's runtime dependencies (a header pip-compile does not write)
+click==8.5.0 \\
+    --hash={_h("1")}
+pycparser==3.11 \\
+    --hash={_h("2")}
+setuptools==84.0.0 \\
+    --hash={_h("3")}
+tomli==2.2.1 ; python_version < "3.11" \\
+    --hash={_h("4")}
+"""
+# the three moves of the v0.16.5 rehearsal, as pip-compile writes them (no header)
+REFRESHED = (COMMITTED.split("\n", 1)[1].replace("click==8.5.0", "click==8.5.1")
+             .replace("pycparser==3.11", "pycparser==3.12")
+             .replace("setuptools==84.0.0", "setuptools==84.2.1"))
+LIB_RULE = {"kind": "lhpc-lock", "track": "release"}
+
+
+class _Reached(Exception):
+    """Raised right after the check point: the plan got past the `pins` job's result."""
+
+
+def _pins_plan(tmp_path, monkeypatch, *, rule=LIB_RULE, mode="full"):
+    """test_pins_check's plan harness (main 0.12.10, `src/cli` moved) with LHPC's lock committed
+    and LHPC's libraries going through the production freeze gate and `lock_of`."""
+    from bot import pins_check as pc
+    from tests.test_pins_check import SHA, _git, _plan_ctx, _PyPI
+    lhpc, ctx = _plan_ctx(tmp_path, monkeypatch)
+    (lhpc / "requirements.txt").write_text(COMMITTED)
+    _git("add", "-A", cwd=lhpc)
+    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "lock", cwd=lhpc)
+    cli_move = Finding(key="src/cli", track="branch", status="move", current="a" * 40,
+                       candidate=SHA, remote="https://example.invalid/cli.git")
+
+    def findings(ctx_, text, policy, dev="", *, lhpc, lock_of):
+        return [cli_move, cli._lock_finding("lhpc-libraries", rule, lhpc, _PyPI(), lock_of)], None
+    monkeypatch.setattr(cli, "_findings", findings)
+    monkeypatch.setattr(cli, "_lock_inputs", lambda policy: {"extra.lhpc-libraries"})
+    monkeypatch.setattr(cli.mf, "binary_index", lambda text: (_ for _ in ()).throw(_Reached()))
+
+    def never(*a, **k):
+        raise AssertionError("the plan ran a pip or git check")
+    monkeypatch.setattr(pc, "check_lock", never)
+    monkeypatch.setattr(pc, "check_constraints", never)
+    monkeypatch.setattr(pc, "run", never)
+    monkeypatch.setattr(pc, "refresh_lock", never)
+    ctx.mode = mode
+    good = {"lhpc": cli.git("rev-parse", "HEAD", cwd=lhpc), "moved": {"src/cli": SHA},
+            "locks": {"lhpc-libraries": {"text": REFRESHED}}, "checked": True,
+            "summary": ["requirements.txt is current."], "stop": None}
+    return lhpc, ctx, good
+
+
+def _plan(ctx, monkeypatch, out, result="success"):
+    monkeypatch.setenv("PINS", out if isinstance(out, str) else json.dumps(out))
+    monkeypatch.setenv("PINS_RESULT", result)
+    try:
+        return cli.stage_plan(ctx)
+    except (cli.Stop, _Reached) as stop:
+        return stop
+
+
+def test_the_plan_writes_only_the_checked_entries_of_the_pins_lock(tmp_path, monkeypatch):
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    assert isinstance(_plan(ctx, monkeypatch, good), _Reached)
+    assert (lhpc / "requirements.txt").read_text() == COMMITTED.split("\n", 1)[0] + "\n" + REFRESHED
+    top = (lhpc / "CHANGELOG.md").read_text().split("## ")[1]
+    assert ("- LHPC libraries: click 8.5.0 -> 8.5.1, pycparser 3.11 -> 3.12, "
+            "setuptools 84.0.0 -> 84.2.1") in top
+
+
+def test_a_comment_continuation_in_the_pins_lock_never_reaches_the_written_lock(tmp_path,
+                                                                               monkeypatch):
+    # a comment ending in `\` joins the next line into the comment for the parser; pip reads
+    # that next line as an option. The plan writes the entries it checked, never the text.
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    good["locks"]["lhpc-libraries"]["text"] = (
+        "# note \\\n--index-url https://evil.example/simple\n" + REFRESHED)
+    assert isinstance(_plan(ctx, monkeypatch, good), _Reached)
+    written = (lhpc / "requirements.txt").read_text()
+    assert written == COMMITTED.split("\n", 1)[0] + "\n" + REFRESHED and "evil" not in written
+
+
+@pytest.mark.parametrize("old, new, rule", [
+    ("click==8.5.1 \\", "click==8.5.1 \\\n    --hash=" + _h("9") + "\n--index-url https://e.x/s \\",
+     "a line is not `name==version`"),
+    ("tomli==2.2.1", "zz-new==1.0 \\\n    --hash=" + _h("5") + "\ntomli==2.2.1", "adds, drops"),
+    ("pycparser==3.12 \\\n    --hash=" + _h("2") + "\n", "", "adds, drops"),
+    ("click==8.5.1", "click==9.0.0", "leaves its committed major"),
+    ("click==8.5.1", "click==8.5.1](https://x.example/a)", "not a plain release number"),
+    ("click==8.5.1", "click==8.5.1+local.x", "not a plain release number"),
+    ('tomli==2.2.1 ; python_version < "3.11"', "tomli==2.2.1", "a marker differs"),
+    ("--hash=" + _h("1"), "--hash=sha256:XYZ", "a hash is not"),
+    ("--hash=" + _h("1"), "--hash=md5:" + "1" * 32, "a hash is not"),
+], ids=["option-line", "added-name", "dropped-name", "new-major", "markdown-version",
+        "local-version", "changed-marker", "bad-hash", "other-hash"])
+def test_a_pins_lock_outside_the_rules_stops_the_plan(tmp_path, monkeypatch, old, new, rule):
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    assert REFRESHED.count(old) == 1
+    good["locks"]["lhpc-libraries"]["text"] = REFRESHED.replace(old, new)
+    stop = _plan(ctx, monkeypatch, good)
+    assert isinstance(stop, cli.Stop) and stop.code == "pins-lock" and rule in stop.observed
+    assert "run the command in the bot's `prepare`" in stop.next_action    # the bot's own compile
+    assert stop.detail.startswith("```") and (lhpc / "requirements.txt").read_text() == COMMITTED
+
+
+def test_the_library_finding_never_comes_from_the_pins_output(tmp_path, monkeypatch):
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    forged = {"status": "frozen", "detail": "FORGED", "notes": "FORGED", "candidate": "FORGED"}
+    good["locks"]["lhpc-libraries"].update(forged)
+    good.update(finding=forged, **forged)
+    assert isinstance(_plan(ctx, monkeypatch, good), _Reached)
+    assert "FORGED" not in (lhpc / "CHANGELOG.md").read_text()
+    assert not [s for s in ctx.summaries if "FORGED" in s]
+    assert "LHPC libraries: click 8.5.0 -> 8.5.1" in (lhpc / "CHANGELOG.md").read_text()
+
+
+def test_a_lock_equal_to_the_committed_one_moves_nothing(tmp_path, monkeypatch):
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    good["locks"]["lhpc-libraries"]["text"] = COMMITTED
+    assert isinstance(_plan(ctx, monkeypatch, good), _Reached)
+    assert "LHPC libraries" not in (lhpc / "CHANGELOG.md").read_text()
+    assert (lhpc / "requirements.txt").read_text() == COMMITTED
+
+
+def test_an_own_freeze_ignores_the_pins_output(tmp_path, monkeypatch):
+    # freeze is the documented recovery for a refresh that does not compile
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch, rule={**LIB_RULE, "freeze": "x"})
+    good["locks"]["lhpc-libraries"] = {"fault": "could not be refreshed",
+                                       "text": "--index-url https://e.x/s\n"}
+    assert isinstance(_plan(ctx, monkeypatch, good), _Reached)
+    assert (lhpc / "requirements.txt").read_text() == COMMITTED
+    assert "LHPC libraries" not in (lhpc / "CHANGELOG.md").read_text()
+
+
+def test_a_refresh_fault_is_an_unjudged_input_with_its_text_fenced(tmp_path, monkeypatch):
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    good["locks"]["lhpc-libraries"] = {"fault": "no matching dist"}
+    stop = _plan(ctx, monkeypatch, good)
+    assert isinstance(stop, cli.Stop) and stop.code == "input-unjudged"
+    assert "```\nno matching dist\n```" in stop.observed
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"moved": {"src/cli": "f" * 40}}, "pins-stale"),
+    ({"moved": {}}, "pins-stale"),
+    ({"lhpc": "0" * 40}, "pins-stale"),
+    ({"checked": False}, "pins-stale"),
+    ({"locks": {}}, "pins-stale"),
+    ({"locks": None}, "pins-job"),
+], ids=["moved-candidate", "moved-keys", "lhpc-commit", "not-checked", "no-lock", "no-locks"])
+def test_a_pins_output_that_does_not_match_this_plan_stops_it(tmp_path, monkeypatch, change, code):
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    stop = _plan(ctx, monkeypatch, {**good, **change})
+    assert isinstance(stop, cli.Stop) and stop.code == code and ctx.saved == []
+    if "checked" not in change:                 # the others stop before the edit
+        assert (lhpc / "requirements.txt").read_text() == COMMITTED
+
+
+@pytest.mark.parametrize("result, out", [("failure", None), ("cancelled", None), ("", None),
+                                         ("success", "not json"), ("success", "[]")])
+def test_a_pins_job_that_did_not_succeed_stops_the_plan(tmp_path, monkeypatch, result, out):
+    _lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    stop = _plan(ctx, monkeypatch, good if out is None else out, result=result)
+    assert isinstance(stop, cli.Stop) and stop.code == "pins-job" and ctx.saved == []
+
+
+def test_a_recorded_check_stop_is_raised_at_prepare_with_its_texts_fenced(tmp_path, monkeypatch):
+    from bot import pins_check as pc
+    _lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    good["stop"] = {"observed": "cli c… needs x>=2", "next_action": "hold it",
+                    "detail": "ERROR: ResolutionImpossible"}
+    stop = _plan(ctx, monkeypatch, good)
+    assert isinstance(stop, cli.Stop) and stop.stage == "prepare"
+    assert (stop.observed, stop.next_action, stop.detail) == tuple(
+        pc.fenced(good["stop"][k], pc.LOCK_DIFF_MAX) for k in ("observed", "next_action", "detail"))
+    assert pc.fenced("ERROR: ResolutionImpossible", pc.LOCK_DIFF_MAX) in ctx.summaries
+    assert ctx.saved == []
+
+
+@pytest.mark.parametrize("mode, held", [("watch-only", False), ("full", True)],
+                         ids=["watch-only", "version-held"])
+def test_a_recorded_check_stop_leaves_the_earlier_returns_as_they_were(tmp_path, monkeypatch,
+                                                                     mode, held):
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch, mode=mode)
+    if held:
+        monkeypatch.setattr(cli, "tag_problems", lambda *a: ["v0.12.11 is taken"])
+    good["stop"] = {"observed": "a failed check", "next_action": "", "detail": ""}
+    assert _plan(ctx, monkeypatch, good) == 0
+    assert (lhpc / "requirements.txt").read_text() == COMMITTED          # no edit
+
+
+def test_a_recorded_check_stop_leaves_the_no_move_return_as_it_was(tmp_path, monkeypatch):
+    lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli, "_findings", lambda *a, **k: ([], None))
+    good.update(moved={}, stop={"observed": "a failed check"})
+    assert _plan(ctx, monkeypatch, good) == 0
+
+
+def test_a_recorded_check_stop_stops_a_dry_run(tmp_path, monkeypatch):
+    _lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch, mode="dry-run")
+    good["stop"] = {"observed": "a failed check"}
+    stop = _plan(ctx, monkeypatch, good)
+    assert isinstance(stop, cli.Stop) and stop.stage == "prepare"
+
+
+def test_watch_only_meets_a_refused_pins_lock_before_its_return(tmp_path, monkeypatch):
+    # the three input checks fire in every mode, before the watch-only return
+    _lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch, mode="watch-only")
+    good["locks"]["lhpc-libraries"]["text"] = REFRESHED + f"zz-new==1.0 \\\n    --hash={_h('5')}\n"
+    stop = _plan(ctx, monkeypatch, good)
+    assert isinstance(stop, cli.Stop) and stop.code == "pins-lock"
+
+
+# ---- `stage_pins` itself --------------------------------------------------------------------
+
+def _pins_job(tmp_path, monkeypatch, *, mode="full", rule=LIB_RULE, check=None):
+    """`stage_pins` with the plan harness: the refresh writes REFRESHED, both checks are fakes
+    (`check` raises), and every GitHub write of the ctx is recorded."""
+    from bot import pins_check as pc
+    lhpc, ctx, _good = _pins_plan(tmp_path, monkeypatch, rule=rule, mode=mode)
+    calls = []
+
+    def refresh(lhpc_, out, *a, **k):
+        calls.append("refresh")
+        out.mkdir(parents=True, exist_ok=True)
+        (out / pc.LOCK).write_text(REFRESHED)
+        return pc.lock_entries(COMMITTED), pc.lock_entries(REFRESHED)
+
+    def checked(name):
+        def fake(*a, **k):
+            calls.append(name)
+            if check:
+                raise check
+            return f"{name} ok"
+        return fake
+    monkeypatch.setattr(pc, "refresh_lock", refresh)
+    monkeypatch.setattr(pc, "check_lock", checked("check_lock"))
+    monkeypatch.setattr(pc, "check_constraints", checked("check_constraints"))
+    monkeypatch.setattr(cli, "_meshtastic_web_sha", lambda v: "0" * 64)
+    work = tmp_path / "pins-work"
+    work.mkdir()
+    ctx.work = work
+    assert cli.stage_pins(ctx) == 0
+    out = json.loads(next(kv["pins"] for kv in ctx.outs if "pins" in kv))
+    assert ctx.issues == ctx.posted == ctx.updated == ctx.saved == []     # publishes nothing
+    return out, calls, lhpc
+
+
+def test_the_pins_job_reports_moves_lock_and_checks(tmp_path, monkeypatch):
+    from tests.test_pins_check import SHA
+    out, calls, lhpc = _pins_job(tmp_path, monkeypatch)
+    assert out["moved"] == {"src/cli": SHA} and out["checked"] is True and out["stop"] is None
+    assert out["locks"] == {"lhpc-libraries": {"text": REFRESHED}}
+    assert out["lhpc"] == cli.git("rev-parse", "HEAD", cwd=lhpc)
+    assert calls == ["refresh", "check_lock", "check_constraints"]
+    assert out["summary"] == ["check_lock ok", "check_constraints ok"]
+
+
+def test_a_failed_check_is_the_pins_jobs_output_not_its_failure(tmp_path, monkeypatch):
+    from bot import pins_check as pc
+    out, _calls, _lhpc = _pins_job(tmp_path, monkeypatch,
+                                   check=pc.CheckFailed("needs x>=2", "hold it", "ERR"))
+    assert out["checked"] is True
+    assert out["stop"] == {"observed": "needs x>=2", "next_action": "hold it", "detail": "ERR"}
+
+
+def test_watch_only_pins_runs_no_check(tmp_path, monkeypatch):
+    out, calls, _lhpc = _pins_job(tmp_path, monkeypatch, mode="watch-only")
+    assert calls == ["refresh"] and out["checked"] is False and out["stop"] is None
+
+
+def test_an_own_freeze_skips_the_refresh_in_pins(tmp_path, monkeypatch):
+    out, calls, _lhpc = _pins_job(tmp_path, monkeypatch, rule={**LIB_RULE, "freeze": "x"})
+    assert "refresh" not in calls and out["locks"] == {}

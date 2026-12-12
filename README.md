@@ -43,7 +43,9 @@ orphaned pin or a tag that left the branch is a fault, and a fault stops the run
 
 LHPC's own libraries (`[extra.lhpc-libraries]`, kind `lhpc-lock`) move together: the run
 recompiles LHPC's `requirements.txt` with `--upgrade`, each library held at least at its locked
-version and below its next major. A newer major is only named in the run summary, a hand item.
+version and below its next major. A newer major is only named in the run summary, a hand item;
+so is a library the refresh adds or drops: the run stops (`pins-lock`) and a person recompiles
+the lock on `dev` with the bot's own command and releases it.
 
 **It does not move the daemon, RadioLib or the shared chat source.** Not because they are
 risky, but because the lab SUBSTITUTES them: its manifest overlay retargets those two sources at
@@ -88,7 +90,8 @@ proved.
 
 | stage | what it changes | what stops it |
 |---|---|---|
-| plan | pushes a candidate branch | no access, an unresolved earlier attempt, a policy gap, an upstream fault, nothing moved, a moved component whose new commit requires what its LHPC constraints file does not allow (resolved with pip on Python 3.13 from its declared names only: an option, URL or path line in its pyproject or `requirements.txt` stops; the stop names the requirement and the pin when that pair can be proven, otherwise it carries pip's diagnostics; the bot never edits a constraints file), or LHPC's `requirements.txt` that is not what its pyproject resolves to on Python 3.13 (compared by content: name, version, marker, hashes; the bot rewrites it only through its `lhpc-libraries` input, within each library's major) |
+| pins | nothing (no token, read-only): reads upstream, refreshes LHPC's lock and, when the run may push and something moved, makes the plan's edit and runs both Python pin checks below on it; its one output goes to the plan | only an unexpected failure (the plan then stops: `pins-job`) |
+| plan | pushes a candidate branch | the `pins` job failed or its output is unreadable (`pins-job`), upstream or LHPC moved between the two jobs (`pins-stale`), or its refreshed lock is not only the libraries already locked, at their committed majors and markers, plain release versions, sha256 hashes (`pins-lock`) — these three in every mode; no access, an unresolved earlier attempt, a policy gap, an upstream fault, nothing moved, a moved component whose new commit requires what its LHPC constraints file does not allow (resolved with pip on Python 3.13 from its declared names only: an option, URL or path line in its pyproject or `requirements.txt` stops; the stop names the requirement and the pin when that pair can be proven, otherwise it carries pip's diagnostics; the bot never edits a constraints file), or LHPC's `requirements.txt` that is not what its pyproject resolves to on Python 3.13 (compared by content: name, version, marker, hashes; the bot rewrites it only through its `lhpc-libraries` input, within each library's major); these two are checked in `pins` and stop here, after the edit, never in `watch-only` |
 | build | publishes the candidate binaries: each moved stack once per target it already has in `index-v3.json` (the Pi's and every PC target), the targets side by side | the Pi's build, its smoke test or its clean-runtime test; a PC target's failure is noted and flagged, never a stop |
 | prove | nothing; it also starts the PC image's gate runs (`install-pc.yml`, and beside the release lane the test lab with `pc_verify`, a run of its own), and a gate job that is not `success` on the candidate marks the PC image withheld in the attempt issue, never a stop | any required job on the candidate that is not `success`, or any release-lane case the candidate requires by name that did not pass — missing and skipped included |
 | release | `main` and its tag, in ONE atomic push; the candidate branch is removed | `main` moved meanwhile, or the tag exists |
@@ -242,7 +245,7 @@ Actions → **release** → Run workflow:
 | mode | does |
 |---|---|
 | `full` | the whole thing (this is what the schedule runs) |
-| `watch-only` | reports what has moved and stops — the check to run before a minor release |
+| `watch-only` | reports what has moved and stops — the check to run before a minor release; it makes no edit and runs no post-edit check |
 | `dry-run` | makes the edit locally, prints the diff and the binaries it would republish, pushes nothing |
 | `finish` | finishes whatever an attempt whose controller release already happened still owes — its `dev` integration, its image, or both |
 | `recover` | undoes an attempt that stopped before the commit point |
@@ -399,6 +402,12 @@ can still say that is what happened.
 
 Both tokens are given only to the steps that run the bot (`python -m bot.cli ...`), never to the
 whole workflow, so no action step (checkout, setup-python) holds them.
+
+The release token never reaches the `pins` job, the only place that runs pip or git on
+third-party code (LHPC's lock refresh and the Python pin checks; a source package may still be
+built there, never in a job that holds the token). The plan reads that job's output as
+untrusted: it writes LHPC's lock only from entries it checked, builds the release note from
+them and its own policy, and shows the job's texts fenced.
 
 ## Working on the bot
 

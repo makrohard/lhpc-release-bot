@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from bot import pins_check as pc
+from tests.conftest import run_pins_job
 
 SHA = "c" * 40
 
@@ -491,7 +492,7 @@ def _plan_ctx(tmp: Path, monkeypatch):
     moved = up.Finding(key="src/cli", track="branch", status="move", current="a" * 40,
                        candidate=SHA, remote="https://example.invalid/cli.git")
     monkeypatch.setattr(cli, "_findings",
-                        lambda ctx, text, policy, dev="", lhpc=None: ([moved], {}))
+                        lambda ctx, text, policy, dev="", lhpc=None, lock_of=None: ([moved], {}))
     monkeypatch.setattr(cli, "_check_parent", lambda ctx, frozen: None)
     monkeypatch.setattr(cli, "_claim_the_retry", lambda ctx: None)
     monkeypatch.setattr(pc, "check_lock", lambda lhpc_, **kw: "requirements.txt is current.")
@@ -509,6 +510,7 @@ def test_a_failed_check_stops_prepare_with_nothing_pushed_or_saved(tmp_path, mon
         raise pc.CheckFailed("cli c… needs x>=2 but cli-constraints.txt pins x==1", "hold it",
                              "```\nERROR: ResolutionImpossible\n```")
     monkeypatch.setattr(pc, which, failing)
+    run_pins_job(ctx, monkeypatch, lhpc)
     with pytest.raises(cli.Stop) as stop:
         cli.stage_plan(ctx)
     assert stop.value.stage == "prepare" and "pins x==1" in stop.value.observed
@@ -548,6 +550,15 @@ def test_a_program_that_cannot_start_or_prints_bytes_is_a_failed_call_not_an_exc
                              python=str(tmp_path / "no-such-python3.13"))
 
 
+def test_no_pip_or_git_call_runs_next_to_the_release_token(tmp_path, monkeypatch):
+    # they run third-party code; only the token-free `pins` job may run them
+    monkeypatch.setenv("AUTO_RELEASE_TOKEN", "x" * 20)
+    box = _Compile(COMPILED)
+    with pytest.raises(pc.CheckFailed, match="refuse to run next to the release token"):
+        pc.check_lock(_with_lock(tmp_path, LOCK), runner=box)
+    assert box.calls == []
+
+
 def test_a_spent_bound_starts_nothing():
     calls = []
     r = pc.Clock(seconds=0).call(lambda *a, **k: calls.append(a), ["git", "fetch"])
@@ -579,6 +590,7 @@ def test_malformed_fetched_metadata_stops_prepare_not_the_catch_all(tmp_path, mo
                         lambda lhpc_, text, moved_, **kw: real(lhpc_, text, moved_, runner=box))
     lhpc, ctx = _plan_ctx(tmp_path / "plan", monkeypatch)
     (lhpc / "lhpc" / "data" / "cli-constraints.txt").write_text("fixture-core==2.0\n")
+    run_pins_job(ctx, monkeypatch, lhpc)
     with pytest.raises(cli.Stop) as stop:
         cli.stage_plan(ctx)
     assert stop.value.stage == "prepare" and "pyproject.toml is not valid TOML" in stop.value.observed
@@ -735,8 +747,17 @@ class _PyPI:
 
 
 def _refresh(tmp: Path, produce: str, pypi=None, rule=RULE):
+    """What the two jobs do for LHPC's libraries: `pins` refreshes (not when frozen; a failed
+    compile is the fault text), the finding is built from the refreshed entries."""
+    from bot import upstream as up
     lhpc, box = _with_lock(tmp, REFRESH_OLD), _Compile(produce)
-    f = pc.lock_finding("lhpc-libraries", rule, lhpc, tmp / "work", pypi or _PyPI(), runner=box)
+    new, fault = [], ""
+    if not up.freeze_of(rule, "extra.lhpc-libraries")[0]:
+        try:
+            _old, new = pc.refresh_lock(lhpc, tmp / "work", runner=box)
+        except pc.CheckFailed as exc:
+            fault = f"{exc.observed}\n{exc.detail}".strip()
+    f = pc.lock_finding("lhpc-libraries", rule, lhpc, new, pypi or _PyPI(), fault)
     return f, box, lhpc
 
 

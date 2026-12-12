@@ -200,7 +200,9 @@ class Ctx:
         dest = self.work / repo.split("/")[-1]
         if dest.exists():
             return dest
-        url = f"https://x-access-token:{token or self.token}@github.com/{repo}.git"
+        cred = token or self.token                  # none in the token-free `pins` job
+        url = (f"https://x-access-token:{cred}@github.com/{repo}.git" if cred
+               else f"https://github.com/{repo}.git")
         git("clone", "-q", url, str(dest))
         git("-c", "advice.detachedHead=false", "checkout", "-q", ref or "main", cwd=dest)
         git("config", "user.name", "lhpc-release-bot", cwd=dest)
@@ -363,7 +365,9 @@ def tag_problems(ctx, current: str, version: str, base_sha: str) -> list:
 
 
 def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str = "", *,
-              lhpc: Path) -> tuple:
+              lhpc: Path, lock_of) -> tuple:
+    """Every input's finding. `lock_of(name)` gives LHPC's refreshed library entries (or a
+    fault text): the `pins` job refreshes them itself, the plan reads that job's output."""
     sources = mf.pinned_sources(manifest_text)
     dev = [s.path for s in mf.pinned_sources(dev_manifest_text)] if dev_manifest_text else []
     gaps = up.policy_gaps(policy, [s.path for s in sources], dev)
@@ -373,17 +377,146 @@ def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str
                    "Add the missing rule (or drop the stale one) in policy.toml, then re-run. "
                    "A pin with no rule is never moved by a rule nobody wrote.",
                    code="policy-manifest-gap")
-    remote = up.Remote(ctx.work / "upstream", token=ctx.token)
+    remote = up.Remote(ctx.work / "upstream", token=ctx.token or ctx.bot_token)
     found = [up.examine(s, policy["source"][s.path], remote) for s in sources]
     current = {"graywolf": mf.graywolf_version(manifest_text),
                "meshtastic-web": mf.meshtastic_web(manifest_text)[0],
                "meshtastic-cli": mf.meshtastic_cli(manifest_text)}
     for name, rule in policy.get("extra", {}).items():
         if rule.get("kind") == "lhpc-lock":         # LHPC's own libraries (bot/pins_check.py)
-            found.append(pins.lock_finding(name, rule, lhpc, ctx.work / LOCK_OUT, remote))
+            found.append(_lock_finding(name, rule, lhpc, remote, lock_of))
         else:
             found.append(up.examine_extra(name, rule, current.get(name, ""), remote))
     return found, remote
+
+
+def _lock_finding(name: str, rule: dict, lhpc: Path, remote, lock_of):
+    """LHPC's libraries: a freeze in this job's own policy decides first, and then neither the
+    refresh runs nor the `pins` output is read."""
+    new, fault = ([], "") if up.freeze_of(rule, f"extra.{name}")[0] else lock_of(name)
+    return pins.lock_finding(name, rule, lhpc, new, remote, fault)
+
+
+def _edit(lhpc: Path, moved, version: str, locks: dict) -> list:
+    """The candidate's edit in the checkout: the manifest pins, LHPC's lock (only from checked
+    entries, `locks` by input name), the changelog and the version. Returns the bullets. The
+    plan and the `pins` job make the same edit, so `pins` checks what the plan pushes."""
+    manifest_p = lhpc / MANIFEST
+    script_p = lhpc / "lhpc" / "data" / "scripts" / "graywolf-fetch.sh"
+    text = manifest_p.read_text()
+    gw = next((f for f in moved if f.key == "extra.graywolf"), None)
+    if gw:
+        sums = _graywolf_sums(gw.candidate)
+        script_p.write_text(mf.add_graywolf_checksums(script_p.read_text(), gw.candidate, sums))
+        text = mf.set_graywolf_version(text, gw.current, gw.candidate)
+    try:
+        # The web digest is the release's own build.tar, which the fetch script re-checks on
+        # every install. Computed here from the artifact itself, never carried over.
+        text = edit_manifest(text, moved, _meshtastic_web_sha)
+    except mf.Unreadable as exc:
+        # Both moves also write the value LHPC records in the completion marker. A controller
+        # that predates `build_inputs` has no such line, and editing only half of the pair would
+        # produce a candidate whose manifest LHPC refuses to load.
+        raise Stop("plan", f"this manifest cannot carry the move: {exc}",
+                   "The controller on `main` predates the recorded build inputs. Release the "
+                   "controller change that adds them first; the pin move is then ordinary.",
+                   code="manifest-cannot-carry")            from None
+    manifest_p.write_text(text)
+    keys = {f.key for f in moved}
+    for name, entries in locks.items():
+        if f"extra.{name}" in keys:
+            pins.write_lock(lhpc, entries)                  # proved by check_lock in `pins`
+
+    bullets = cl.pin_bullets(moved)
+    (lhpc / "CHANGELOG.md").write_text(
+        cl.insert_section((lhpc / "CHANGELOG.md").read_text(), version, bullets))
+    (lhpc / "pyproject.toml").write_text(
+        cl.set_pyproject_version((lhpc / "pyproject.toml").read_text(), version))
+    (lhpc / "lhpc" / "version.py").write_text(
+        cl.set_version_module((lhpc / "lhpc" / "version.py").read_text(), version))
+    return bullets
+
+
+def _lock_inputs(policy: dict) -> set:
+    return {f"extra.{n}" for n, rule in policy.get("extra", {}).items()
+            if rule.get("kind") == "lhpc-lock"}
+
+
+def _moved_inputs(found, policy: dict) -> dict:
+    """What moved, by key, except LHPC's libraries (the plan derives those from the checked
+    lock): the two jobs must agree on it."""
+    return {f.key: f.candidate for f in found if f.moves and f.key not in _lock_inputs(policy)}
+
+
+def _pins_output() -> dict:
+    """The `pins` job's result and output, as the plan step's env carries them (never through
+    `${{ }}` in a `run:`). Untrusted: the job ran third-party build code."""
+    result = os.environ.get("PINS_RESULT", "")
+    if result != "success":
+        raise Stop("plan", f"the token-free `pins` job did not succeed ({result or 'no result'}).",
+                   "Read its log, then re-run. Nothing was pushed.", code="pins-job")
+    try:
+        out = json.loads(os.environ.get("PINS", ""))
+    except ValueError:
+        out = None
+    if not isinstance(out, dict) or not isinstance(out.get("locks"), dict):
+        raise Stop("plan", "the `pins` job's output is not readable.",
+                   "Read its log, then re-run. Nothing was pushed.", code="pins-job")
+    return out
+
+
+def stage_pins(ctx: Ctx) -> int:
+    """The token-free job: everything that runs pip or git on third-party code. It reads
+    upstream, refreshes LHPC's lock and, when a run may push (not `watch-only`) and something
+    moved, makes the plan's edit and runs both Python pin checks on it. It writes ONE output,
+    `pins` (JSON), and publishes nothing; the plan reports and decides."""
+    out = {"lhpc": "", "moved": {}, "locks": {}, "checked": False, "summary": [], "stop": None}
+    try:
+        lhpc = ctx.clone(LHPC, base_ref())
+        out["lhpc"] = git("rev-parse", "HEAD", cwd=lhpc)
+        manifest_p = lhpc / MANIFEST
+        policy = up.load_policy(Path(__file__).resolve().parents[1] / "policy.toml")
+        dev_manifest = git("show", f"origin/dev:{MANIFEST}", cwd=lhpc)
+        locks = {}
+
+        def refresh(name: str) -> tuple:
+            try:
+                _old, locks[name] = pins.refresh_lock(lhpc, ctx.work / LOCK_OUT)
+            except pins.CheckFailed as exc:
+                out["locks"][name] = {"fault": f"{exc.observed}\n{exc.detail}".strip()}
+                return [], out["locks"][name]["fault"]
+            out["locks"][name] = {"text": (ctx.work / LOCK_OUT / pins.LOCK).read_text()}
+            return locks[name], ""
+
+        found, _ = _findings(ctx, manifest_p.read_text(), policy, dev_manifest, lhpc=lhpc,
+                             lock_of=refresh)
+        out["moved"] = _moved_inputs(found, policy)
+        moved = [f for f in found if f.moves]
+        if ctx.mode != "watch-only" and moved and not any(f.status == "fault" for f in found):
+            try:
+                version = cl.next_patch(cl.current_version(
+                    (lhpc / "pyproject.toml").read_text()))
+                _edit(lhpc, moved, version, locks)
+            except Exception as exc:                   # noqa: BLE001
+                # Not this job's to report: the plan makes the same edit and meets it there,
+                # or returns before it (a held version), as it did before the split.
+                print(f"pins: the edit failed ({type(exc).__name__}: {exc}); not checked")
+                ctx.out(pins=json.dumps(out))
+                return 0
+            out["checked"] = True
+            try:
+                clock = pins.Clock()                   # one bound for both checks
+                out["summary"] = [
+                    pins.check_lock(lhpc, clock=clock),
+                    pins.check_constraints(lhpc, manifest_p.read_text(), moved, clock=clock)]
+            except pins.CheckFailed as exc:
+                out["stop"] = {"observed": exc.observed, "next_action": exc.next_action,
+                               "detail": exc.detail}
+    except Stop as stop:
+        # The plan meets the same stop itself (same reads, same edit) and reports it.
+        print(f"pins: stopped at {stop.stage}: {stop.observed}")
+    ctx.out(pins=json.dumps(out))
+    return 0
 
 
 def blocking_attempts(open_attempts, retry_of: str) -> list:
@@ -551,11 +684,33 @@ def stage_plan(ctx: Ctx) -> int:
     base_sha = git("rev-parse", "HEAD", cwd=lhpc)
     dev_sha = ctx.gh.ref(LHPC, "heads/dev")
     manifest_p = lhpc / MANIFEST
-    script_p = lhpc / "lhpc" / "data" / "scripts" / "graywolf-fetch.sh"
     policy = up.load_policy(Path(__file__).resolve().parents[1] / "policy.toml")
     # dev's manifest, from the same clone: a rule for a source dev pins and main not yet is valid.
     dev_manifest = git("show", f"origin/dev:{MANIFEST}", cwd=lhpc)
-    found, remote = _findings(ctx, manifest_p.read_text(), policy, dev_manifest, lhpc=lhpc)
+    # LHPC's libraries were refreshed and checked by the token-free `pins` job; its output is
+    # read here as untrusted (`_pins_output`, `pins.checked_lock`), never run.
+    pins_out = _pins_output()
+    locks = {}
+
+    def lock_of(name: str) -> tuple:
+        got = pins_out["locks"].get(name)
+        if not isinstance(got, dict):
+            raise Stop("plan", f"the `pins` job reported no lock for `{name}`.",
+                       "Re-run. Nothing was pushed.", code="pins-stale")
+        if "fault" in got:
+            return [], (f"{pins.LOCK} could not be refreshed in the `pins` job:\n"
+                        + pins.fenced(str(got["fault"]), pins.LOCK_DIFF_MAX))
+        try:
+            locks[name] = pins.checked_lock(lhpc, str(got.get("text", "")))
+        except pins.CheckFailed as exc:
+            raise Stop("plan", exc.observed, exc.next_action, exc.detail, code="pins-lock") from None
+        return locks[name], ""
+
+    found, remote = _findings(ctx, manifest_p.read_text(), policy, dev_manifest, lhpc=lhpc,
+                              lock_of=lock_of)
+    if pins_out.get("lhpc") != base_sha or pins_out.get("moved") != _moved_inputs(found, policy):
+        raise Stop("plan", "upstream or LHPC moved between the `pins` job and this one.",
+                   "Re-run. Nothing was pushed.", code="pins-stale")
 
     faults = [f for f in found if f.status == "fault"]
     moved = [f for f in found if f.moves]
@@ -642,35 +797,7 @@ def stage_plan(ctx: Ctx) -> int:
     branch = f"pins/{version}-{ctx.run_id}"
 
     # ---- the edit -------------------------------------------------------------------------
-    text = manifest_p.read_text()
-    gw = next((f for f in moved if f.key == "extra.graywolf"), None)
-    if gw:
-        sums = _graywolf_sums(gw.candidate)
-        script_p.write_text(mf.add_graywolf_checksums(script_p.read_text(), gw.candidate, sums))
-        text = mf.set_graywolf_version(text, gw.current, gw.candidate)
-    try:
-        # The web digest is the release's own build.tar, which the fetch script re-checks on
-        # every install. Computed here from the artifact itself, never carried over.
-        text = edit_manifest(text, moved, _meshtastic_web_sha)
-    except mf.Unreadable as exc:
-        # Both moves also write the value LHPC records in the completion marker. A controller
-        # that predates `build_inputs` has no such line, and editing only half of the pair would
-        # produce a candidate whose manifest LHPC refuses to load.
-        raise Stop("plan", f"this manifest cannot carry the move: {exc}",
-                   "The controller on `main` predates the recorded build inputs. Release the "
-                   "controller change that adds them first; the pin move is then ordinary.",
-                   code="manifest-cannot-carry")            from None
-    manifest_p.write_text(text)
-    if any(f.key == "extra.lhpc-libraries" for f in moved):
-        pins.write_lock(lhpc, ctx.work / LOCK_OUT / pins.LOCK)      # proved by check_lock below
-
-    bullets = cl.pin_bullets(moved)
-    (lhpc / "CHANGELOG.md").write_text(
-        cl.insert_section((lhpc / "CHANGELOG.md").read_text(), version, bullets))
-    (lhpc / "pyproject.toml").write_text(
-        cl.set_pyproject_version((lhpc / "pyproject.toml").read_text(), version))
-    (lhpc / "lhpc" / "version.py").write_text(
-        cl.set_version_module((lhpc / "lhpc" / "version.py").read_text(), version))
+    bullets = _edit(lhpc, moved, version, locks)
 
     # LHPC's own contract for a pin: the file must still parse and every consumer must agree.
     mf.pinned_sources(manifest_p.read_text())
@@ -681,14 +808,21 @@ def stage_plan(ctx: Ctx) -> int:
                    f"{check.stderr.strip()[:1000]}\n```",
                    "Nothing was pushed. Fix the edit rule in `bot/manifest.py`.",
                    code="pin-contract")
-    # LHPC's own Python pins (bot/pins_check.py): checked here, before anything is pushed.
-    try:
-        clock = pins.Clock()                       # one bound for both checks
-        ctx.summary(pins.check_lock(lhpc, clock=clock))
-        ctx.summary(pins.check_constraints(lhpc, manifest_p.read_text(), moved, clock=clock))
-    except pins.CheckFailed as exc:
-        ctx.summary(exc.detail)                    # the issue gets it as diagnostics; so does this
-        raise Stop("prepare", exc.observed, exc.next_action, exc.detail) from None
+    # LHPC's own Python pins (bot/pins_check.py): checked by the token-free `pins` job on the
+    # same edit, before anything is pushed. Its result is raised HERE, where the checks ran
+    # before the split, so every earlier return (watch-only, a held version, nothing moved)
+    # stays as it was. Its texts are untrusted: fenced.
+    if pins_out.get("checked") is not True:
+        raise Stop("prepare", "the `pins` job did not check this candidate.",
+                   "Re-run. Nothing was pushed.", code="pins-stale")
+    for line in pins_out.get("summary") or []:
+        ctx.summary(pins.fenced(str(line), pins.LOCK_DIFF_MAX))
+    if stop := pins_out.get("stop"):
+        stop = stop if isinstance(stop, dict) else {"observed": stop}
+        observed, next_action, detail = (pins.fenced(str(stop.get(k, "")), pins.LOCK_DIFF_MAX)
+                                         for k in ("observed", "next_action", "detail"))
+        ctx.summary(detail)                    # the issue gets it as diagnostics; so does this
+        raise Stop("prepare", observed, next_action, detail)
 
     # The binaries index this candidate's builds publish into is the one ITS manifest names.
     try:
@@ -3021,12 +3155,19 @@ def stage_web(ctx: Ctx, dry: bool = False) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="bot")
-    ap.add_argument("stage", choices=("plan", "build", "prove", "release", "integrate",
+    ap.add_argument("stage", choices=("pins", "plan", "build", "prove", "release", "integrate",
                                       "image", "finalize", "recover", "web", "heartbeat"))
     ap.add_argument("--attempt", default="")
     ap.add_argument("--dry-run", action="store_true", help="web: print the decision only")
     args = ap.parse_args(argv)
     ctx = Ctx()
+    if args.stage == "pins":
+        # Outside the release's error path: it holds no token and no attempt. Its failure is the
+        # plan's `pins-job` stop, which reports it.
+        try:
+            return stage_pins(ctx)
+        finally:
+            shutil.rmtree(ctx.work, ignore_errors=True)
     if args.stage == "heartbeat":
         # Outside the release's error path too: it holds no attempt, and a failure is this job's
         # own red, which a person reads in the run.

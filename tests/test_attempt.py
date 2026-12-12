@@ -290,6 +290,7 @@ def test_an_unreachable_source_beside_a_move_is_reported_and_the_plan_goes_on(tm
                                                                               monkeypatch):
     from bot import cli
     from bot.upstream import examine
+    from tests.conftest import run_pins_job
     from tests.test_upstream import A, B, FakeRemote, _Unreadable, src
     unreachable = _Unreadable("git -C x fetch -q --tags origin main: fatal: unable to access "
                               "'https://h/': Could not resolve host: h")
@@ -302,7 +303,7 @@ def test_an_unreachable_source_beside_a_move_is_reported_and_the_plan_goes_on(tm
     monkeypatch.setattr(cli, "MANIFEST", cli.MANIFEST.split("/")[-1])
     monkeypatch.setattr(cli, "git", lambda *a, **k: "b" * 40)
     monkeypatch.setattr(cli, "_findings",
-                        lambda ctx, text, policy, dev="", lhpc=None: (found, None))
+                        lambda ctx, text, policy, dev="", lhpc=None, lock_of=None: (found, None))
     def note(ctx, kind, seen, examined):
         ctx.degraded.append((kind, sorted(seen), sorted(examined)))
     monkeypatch.setattr(cli, "_degraded", note, raising=False)       # absent before the change
@@ -311,6 +312,7 @@ def test_an_unreachable_source_beside_a_move_is_reported_and_the_plan_goes_on(tm
     ctx.degraded = []
     ctx.clone = lambda repo, ref="", token="": tmp_path / "loraham-pi-control"
     ctx.ref = lambda repo, ref: "d" * 40
+    run_pins_job(ctx, monkeypatch, tmp_path / "loraham-pi-control")
     with pytest.raises(_Reached):
         cli.stage_plan(ctx)
     assert any("Not reachable this run" in s and "`src/a`" in s for s in ctx.summaries)

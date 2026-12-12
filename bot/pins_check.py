@@ -19,6 +19,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import itertools
+import os
 import re
 import subprocess
 import tempfile
@@ -70,6 +71,11 @@ class Clock:
         self.end = time.monotonic() + seconds
 
     def call(self, runner, argv, cwd=None):
+        # Every pip and git call of these checks runs third-party code (a build backend, a
+        # setup.py). They run in the token-free `pins` job; next to the release token they refuse.
+        if os.environ.get("AUTO_RELEASE_TOKEN"):
+            raise CheckFailed("the Python pin checks refuse to run next to the release token",
+                              "Run them only in the token-free `pins` job (release.yml).")
         left = self.end - time.monotonic()
         if left <= 0:
             return subprocess.CompletedProcess(argv, 124, "", f"`{' '.join(map(str, argv[:4]))} …` "
@@ -157,13 +163,16 @@ def _committed_lock(lhpc: Path) -> str:
     return _read(lhpc / LOCK, "LHPC `main`")
 
 
+REMEDY = ("On `dev`, run the command in the bot's `prepare` (bot/pins_check.py), commit the lock, "
+          "release it. Nothing was pushed.")
+
+
 def check_lock(lhpc: Path, runner=run, python=PYTHON, clock=None) -> str:
     """A. Returns the summary line; raises CheckFailed on a difference or on any failure."""
     text = _committed_lock(lhpc)
     clock = clock or Clock()
     exe, version = interpreter(python, runner, clock)
-    remedy = ("On `dev`, run the command in the bot's `prepare` (bot/pins_check.py), commit the "
-              "lock, release it. Nothing was pushed.")
+    remedy = REMEDY
     with tempfile.TemporaryDirectory(prefix="lhpc-lock-") as t:
         out = Path(t) / LOCK
         committed = lock_entries(text)
@@ -274,32 +283,81 @@ def _digest(entries) -> str:
     return hashlib.sha256("\n".join(entries).encode()).hexdigest()[:12]
 
 
-def lock_finding(name: str, rule: dict, lhpc: Path, out: Path, remote, runner=None,
-                 python=PYTHON, clock=None):
-    """One `up.Finding` for LHPC's libraries. `detail` names the moves only (it becomes the
-    release bullet); `notes` carries what only the run summary shows. Track `manual` reports
-    the moves and never moves, as every other input."""
+def lock_finding(name: str, rule: dict, lhpc: Path, new: list, remote, fault: str = ""):
+    """One `up.Finding` for LHPC's libraries, from the committed lock, the refreshed entries
+    `new` (or the refresh's `fault`) and this job's own policy rule. `detail` names the moves
+    only (it becomes the release bullet); `notes` carries what only the run summary shows. Track
+    `manual` reports the moves and never moves, as every other input."""
     base = {"key": f"extra.{name}", "track": rule.get("track", "manual")}
     frozen = up.freeze_of(rule, base["key"])[0]
     try:
-        if frozen:
-            base["current"] = _digest(lock_entries(_committed_lock(lhpc)))
-            return up.Finding(status="frozen", detail=f"held: {frozen}", **base)
-        old, new = refresh_lock(lhpc, out, runner, python, clock)
+        old = lock_entries(_committed_lock(lhpc))
     except CheckFailed as exc:
         return up.Finding(status="fault", detail=f"{exc.observed}\n{exc.detail}".strip(), **base)
+    if frozen:
+        return up.Finding(status="frozen", detail=f"held: {frozen}", current=_digest(old), **base)
+    if fault:
+        return up.Finding(status="fault", detail=fault, **base)
     moved = "manual" if base["track"] == "manual" else "move"
     return up.Finding(status=moved if new != old else "at-pin", current=_digest(old),
                       candidate=_digest(new), detail=lock_changes(old, new),
                       notes=newer_majors(new, remote), **base)
 
 
-def write_lock(lhpc: Path, refreshed: Path) -> None:
-    """The refreshed lock into the checkout, under the committed file's leading comment lines
-    (pip-compile writes no header)."""
+# The refreshed lock comes from the token-free `pins` job, where third-party build code ran, so
+# the job that holds the token reads it as untrusted: only the libraries already locked, at
+# their committed majors and markers, at a plain release version (PEP 440 public form), each
+# with sha256 hashes. Anything else is a hand item (REMEDY).
+VERSION = re.compile(r"[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?")
+HASH = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def checked_lock(lhpc: Path, text: str) -> list:
+    """The entries of the refreshed lock `text`, or CheckFailed naming the first rule it breaks
+    (its offending part fenced in the detail)."""
+    old = _by_name(lock_entries(_committed_lock(lhpc)))
+    entries = lock_entries(text)
+    new = _by_name(entries)
+
+    def refuse(rule: str, what: str):
+        raise CheckFailed(f"the refreshed {LOCK} from the `pins` job is refused: {rule}", REMEDY,
+                          fenced(what, LOCK_DIFF_MAX))
+
+    for e in entries:
+        if e.startswith("unparsed: "):
+            refuse("a line is not `name==version`", e)
+    if new.keys() != old.keys() or len(entries) != len(new):
+        refuse("it adds, drops or repeats a library",
+               lock_changes(lock_entries(_committed_lock(lhpc)), entries))
+    for name, (ver, e) in sorted(new.items()):
+        head, _, hashes = e.partition(" | ")
+        if not VERSION.fullmatch(ver):
+            refuse("a version is not a plain release number", e)
+        if _major(ver) != _major(old[name][0]):
+            refuse("a version leaves its committed major", e)
+        if head.partition(" ; ")[2] != old[name][1].partition(" | ")[0].partition(" ; ")[2]:
+            refuse("a marker differs from the committed one", e)
+        if not hashes.split() or not all(HASH.fullmatch(h) for h in hashes.split()):
+            refuse("a hash is not `sha256:<64 hex>`", e)
+    return entries
+
+
+def render(entries) -> str:
+    """Lock lines from normalized entries, in pip-compile's layout: `name==version[ ; marker]`,
+    then one `--hash=` line per hash, joined by ` \\`."""
+    out = []
+    for e in entries:
+        head, _, hashes = e.partition(" | ")
+        out.append(" \\\n".join([head] + [f"    --hash={h}" for h in hashes.split()]) + "\n")
+    return "".join(out)
+
+
+def write_lock(lhpc: Path, entries) -> None:
+    """The lock into the checkout: the committed file's leading comment lines (pip-compile writes
+    no header) + `render(entries)`. The only writer, so nothing but an entry reaches pip."""
     lines = _committed_lock(lhpc).splitlines(keepends=True)
     head = "".join(itertools.takewhile(lambda ln: ln.startswith("#"), lines))
-    (lhpc / LOCK).write_text(head + _read(refreshed, "the refreshed lock"))
+    (lhpc / LOCK).write_text(head + render(entries))
 
 
 # ---- B: a moved constraints-pinned checkout still fits its constraints file --------------------

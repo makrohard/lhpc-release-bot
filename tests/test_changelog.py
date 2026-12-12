@@ -18,6 +18,7 @@ from bot.changelog import (
     set_version_module,
 )
 from bot.upstream import Finding
+from tests.conftest import run_pins_job
 
 CHANGELOG = """# Changelog
 
@@ -266,6 +267,7 @@ def _tagged_plan(tmp_path, monkeypatch, tags, on_main=True, declared="0.12.10", 
     def reached(*a, **k):
         raise pc.CheckFailed("reached prepare", "", "")
     monkeypatch.setattr(pc, "check_lock", reached)
+    run_pins_job(ctx, monkeypatch, lhpc)
     try:
         return cli.stage_plan(ctx), ctx
     except cli.Stop as stop:
@@ -345,9 +347,10 @@ def test_a_run_that_moves_nothing_ends_green_without_asking_for_tags(tmp_path, m
     from bot import cli
     from tests.test_pins_check import _plan_ctx
     lhpc, ctx = _plan_ctx(tmp_path, monkeypatch)
-    monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="", lhpc=None: ([], {}))
+    monkeypatch.setattr(cli, "_findings", lambda *a, **k: ([], {}))
     asked = []
     ctx.ref = lambda repo, ref: asked.append(ref) or ("" if ref.startswith("tags/") else "d" * 40)
+    run_pins_job(ctx, monkeypatch, lhpc)
     assert cli.stage_plan(ctx) == 0
     assert {"proceed": "false"} in ctx.outs and not [r for r in asked if r.startswith("tags/")]
 
@@ -357,8 +360,9 @@ def test_a_full_run_that_moves_nothing_leaves_the_version_issue_open(tmp_path, m
     `degraded release: version` issue stays as it is."""
     from bot import cli
     from tests.test_pins_check import _plan_ctx
-    _, ctx = _plan_ctx(tmp_path, monkeypatch)
-    monkeypatch.setattr(cli, "_findings", lambda ctx, text, policy, dev="", lhpc=None: ([], {}))
+    lhpc, ctx = _plan_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli, "_findings", lambda *a, **k: ([], {}))
     ctx.create_issue("bot", "degraded release: version", "", ["degraded"])
+    run_pins_job(ctx, monkeypatch, lhpc)
     assert ctx.mode == "full" and cli.stage_plan(ctx) == 0
     assert ctx.updated == [] and ctx.posted == []

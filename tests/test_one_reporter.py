@@ -30,10 +30,10 @@ from tests.test_report import _plan_stop, _StopCtx, _StopStore
 
 RELEASE_YML = Path(__file__).resolve().parents[1] / ".github" / "workflows" / cli.RELEASE_WORKFLOW
 HERE = f"{cli.BOT}/.github/workflows/{cli.RELEASE_WORKFLOW}"
-NOT_REPORTING = {"web", "heartbeat"}
+NOT_REPORTING = {"web", "heartbeat", "pins"}
 
 EXPECTED = {   # reporting job: (needs, whole `if:`, whitespace normalised)
-    "plan": ([], "${{ (github.event_name != 'schedule' || vars.SCHEDULE_ENABLED == 'true') && "
+    "plan": (["pins"], "${{ !cancelled() && (github.event_name != 'schedule' || vars.SCHEDULE_ENABLED == 'true') && "
                  "((inputs.mode || 'full') == 'full' || inputs.mode == 'watch-only' || "
                  "inputs.mode == 'dry-run') }}"),
     "build": (["plan"], "${{ needs.plan.outputs.proceed == 'true' && "
@@ -150,6 +150,25 @@ def test_the_tokens_reach_the_bots_own_steps_only():
     tokens = {"AUTO_RELEASE_TOKEN", "GITHUB_TOKEN"}
     assert not tokens & set(wf["env"])
     steps = [s for job in wf["jobs"].values() for s in job["steps"]]
-    bot = [s for s in steps if str(s.get("run", "")).startswith("python -m bot.cli ")]
+    bot = [s for s in steps if str(s.get("run", "")).startswith("python -m bot.cli ")
+           and s["run"] != "python -m bot.cli pins"]
     assert len(bot) == 13 and all(tokens <= set(s.get("env", {})) for s in bot)
     assert all(not tokens & set(s.get("env", {})) for s in steps if "uses" in s)
+
+
+def test_the_pins_job_never_holds_the_release_token():
+    # pip and git on third-party code (a build backend may run) happen in `pins` only
+    jobs = _release()["jobs"]
+    pins = jobs["pins"]
+    assert "secrets." not in yaml.safe_dump(pins) and "AUTO_RELEASE_TOKEN" not in yaml.safe_dump(pins)
+    assert pins["permissions"] == {"contents": "read"}
+    assert isinstance(pins.get("timeout-minutes"), int)
+    assert pins["steps"][:2] == jobs["plan"]["steps"][:2]     # checkout (no credentials), Pythons
+    assert pins["steps"][0]["with"] == {"persist-credentials": False}
+    assert pins["steps"][2]["run"] == "python -m bot.cli pins"
+    assert pins["steps"][2]["env"] == {"GITHUB_TOKEN": "${{ github.token }}"}
+    # its output is data: it reaches the plan step through env only, never into a script
+    for job in jobs.values():
+        for s in job["steps"]:
+            assert "needs.pins.outputs" not in str(s.get("run", "")) + str(s.get("with", ""))
+    assert jobs["plan"]["steps"][2]["env"]["PINS"] == "${{ needs.pins.outputs.pins }}"
