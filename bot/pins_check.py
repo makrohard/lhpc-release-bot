@@ -92,7 +92,9 @@ def fenced(text: str, limit: int) -> str:
     text = text.strip()
     if len(text) > limit:
         text = text[:limit] + "\n… (cut)"
-    return f"```\n{text}\n```"
+    # a fence longer than any backtick run inside: the text cannot close it
+    fence = "`" * max(3, 1 + max((len(r) for r in re.findall(r"`+", text)), default=0))
+    return f"{fence}\n{text}\n{fence}"
 
 
 def interpreter(python: str, runner=run, clock=None) -> tuple:

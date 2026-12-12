@@ -818,3 +818,12 @@ def test_an_unreadable_pypi_read_is_a_note_not_a_fault(tmp_path):
                               _PyPI(click=RuntimeError("cannot read PyPI click: HTTP 500")))
     assert f.status == "move"
     assert f.notes == "LHPC libraries, newest version not readable this run: click"
+
+
+def test_a_fenced_text_cannot_close_its_own_fence():
+    # `pins` text goes into the bot's issue: with its own ``` it would end the block and render
+    text = "x\n```\n[click](https://x.example) @someone\n````"
+    lines = pc.fenced(text, pc.LOCK_DIFF_MAX).splitlines()
+    fence = lines[0]
+    assert set(fence) == {"`"} and lines[-1] == fence and lines[1:-1] == text.splitlines()
+    assert not [ln for ln in lines[1:-1] if ln.lstrip().startswith(fence)]

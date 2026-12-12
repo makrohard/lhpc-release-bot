@@ -403,11 +403,11 @@ can still say that is what happened.
 Both tokens are given only to the steps that run the bot (`python -m bot.cli ...`), never to the
 whole workflow, so no action step (checkout, setup-python) holds them.
 
-The release token never reaches the `pins` job, the only place that runs pip or git on
+The release token never reaches the `pins` job, the only place that builds or installs
 third-party code (LHPC's lock refresh and the Python pin checks; a source package may still be
 built there, never in a job that holds the token). The plan reads that job's output as
 untrusted: it writes LHPC's lock only from entries it checked, builds the release note from
-them and its own policy, and shows the job's texts fenced.
+them and its own policy, and shows the job's texts fenced; the runner takes no workflow command from them.
 
 ## Working on the bot
 

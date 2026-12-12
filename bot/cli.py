@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -242,7 +243,11 @@ class Ctx:
         if path:
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(text + "\n")
-        print(text)
+        # The text may carry the `pins` job's output. The runner takes any stdout line starting
+        # with `::` (or holding `##[`) as a workflow command, `set-output` included; between
+        # these two lines it takes none. The token is new per call, so the text cannot end it.
+        token = secrets.token_hex(16)
+        print(f"::stop-commands::{token}\n{text}\n::{token}::")
 
 
 # ---------------------------------------------------------------------------- stage: plan

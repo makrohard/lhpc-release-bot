@@ -482,8 +482,12 @@ def test_a_comment_continuation_in_the_pins_lock_never_reaches_the_written_lock(
     ('tomli==2.2.1 ; python_version < "3.11"', "tomli==2.2.1", "a marker differs"),
     ("--hash=" + _h("1"), "--hash=sha256:XYZ", "a hash is not"),
     ("--hash=" + _h("1"), "--hash=md5:" + "1" * 32, "a hash is not"),
+    # the rules read one entry per name, the plan writes every entry: a second one must stop
+    ("click==8.5.1 \\", "click==8.5.0](https://x.example/a) \\\n    --hash=" + _h("9")
+     + "\nclick==8.5.1 \\", "repeats a library"),
+    ("click==8.5.1 \\\n    --hash=" + _h("1") + "\n", "click==8.5.1\n", "a hash is not"),
 ], ids=["option-line", "added-name", "dropped-name", "new-major", "markdown-version",
-        "local-version", "changed-marker", "bad-hash", "other-hash"])
+        "local-version", "changed-marker", "bad-hash", "other-hash", "repeated-name", "no-hash"])
 def test_a_pins_lock_outside_the_rules_stops_the_plan(tmp_path, monkeypatch, old, new, rule):
     lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
     assert REFRESHED.count(old) == 1
@@ -521,6 +525,45 @@ def test_an_own_freeze_ignores_the_pins_output(tmp_path, monkeypatch):
     assert isinstance(_plan(ctx, monkeypatch, good), _Reached)
     assert (lhpc / "requirements.txt").read_text() == COMMITTED
     assert "LHPC libraries" not in (lhpc / "CHANGELOG.md").read_text()
+
+
+COMMANDS = "::set-output name=blocking::4242\n##[set-output name=proceed;]true"
+
+
+def _commands_the_runner_takes(out: str) -> list:
+    """The stdout lines the runner reads as workflow commands: `::` or `##[` lines outside a
+    `::stop-commands::<token>` ... `::<token>::` block."""
+    taken, stopped = [], ""
+    for line in out.splitlines():
+        line = line.lstrip()
+        if stopped:
+            stopped = "" if line == f"::{stopped}::" else stopped
+        elif line.startswith("::stop-commands::"):
+            stopped = line.removeprefix("::stop-commands::")
+        elif line.startswith("::") or "##[" in line:
+            taken.append(line)
+    return taken
+
+
+@pytest.mark.parametrize("where", ["summary-line", "recorded-stop", "refresh-fault"])
+def test_no_pins_text_reaches_the_runner_as_a_workflow_command(tmp_path, monkeypatch, capsys,
+                                                               where):
+    # third-party code ran in `pins`: a line it printed must not set the plan step's outputs
+    _lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
+    ctx.summary = lambda text: cli.Ctx.summary(ctx, text)        # the production print
+    ctx.attempt_id = ctx.run_id                                  # what _report_stop reads
+    if where == "summary-line":
+        good["summary"] = [f"lock: 12 entries\n{COMMANDS}"]
+    elif where == "recorded-stop":
+        good["stop"] = {"observed": "a failed check", "next_action": "hold",
+                        "detail": f"ERROR\n{COMMANDS}"}
+    else:
+        good["locks"]["lhpc-libraries"] = {"fault": f"backend failed\n{COMMANDS}"}
+    got = _plan(ctx, monkeypatch, good)
+    if isinstance(got, cli.Stop):
+        cli._report_stop(ctx, got)                       # prints the stop's texts once more
+    out = capsys.readouterr().out
+    assert "set-output name=blocking::4242" in out and _commands_the_runner_takes(out) == []
 
 
 def test_a_refresh_fault_is_an_unjudged_input_with_its_text_fenced(tmp_path, monkeypatch):
