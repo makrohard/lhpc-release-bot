@@ -31,8 +31,9 @@ def findings_table(findings) -> str:
                 cand += f" `{f.tag}`"
         else:
             cand = "—"
+        note = (f.detail or "").partition("\n")[0]      # one line; the rest is in Observed state
         rows.append(f"| {icon.get(f.status, '?')} | `{f.key}` | {f.track} | `{cur}` | {cand} "
-                    f"| {f.detail or ''} |")
+                    f"| {note} |")
     return "\n".join(rows)
 
 

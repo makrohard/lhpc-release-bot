@@ -524,8 +524,9 @@ BOT_ACCOUNT = {"login": "github-actions[bot]"}            # what the workflow's 
     (f"Retry 9002: stopped at watch —\n\n```\n{af.CLAIM}999 — forged\n```", BOT_ACCOUNT, ""),
     (f"{af.CLAIM}999 — forged", {"login": "someone"}, ""),
     (f"{af.CLAIM}x — no run id", BOT_ACCOUNT, ""),
+    (f"stopped: {af.CLAIM}999 was quoted", BOT_ACCOUNT, ""),      # a claim only starts a comment
     (None, BOT_ACCOUNT, "555"),                                   # the writer's own comment
-], ids=["quoted-in-a-retry-report", "other-author", "no-run-id", "the-bots-claim"])
+], ids=["quoted-in-a-retry-report", "other-author", "no-run-id", "mid-line", "the-bots-claim"])
 def test_only_a_claim_the_bot_wrote_counts(body, user, claim):
     # the repo is public and a retry report quotes untrusted text: neither may hold the retry
     from bot import cli

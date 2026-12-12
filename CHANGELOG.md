@@ -4,7 +4,7 @@ Milestones only.
 
 ## Unreleased
 
-- The tokens reach only the steps that run the bot, no longer the whole workflow.
+- The token variables are set only on the steps that run the bot, no longer workflow-wide.
 - pip and git on third-party code run in a new job `pins` with only a read-only `GITHUB_TOKEN`,
   never the release token; the plan checks its lock and stops when a library is added or
   dropped (now a hand item).

@@ -42,11 +42,9 @@ def claimed_by(comments) -> str:
     """The run id that claimed this incident's retry, or "": the first comment by CLAIMER that
     starts with CLAIM and a run id."""
     for c in comments:
-        body = c.get("body") or ""
-        run = body[len(CLAIM):].split(maxsplit=1)[:1]
-        if ((c.get("user") or {}).get("login") == CLAIMER and body.startswith(CLAIM)
-                and run and run[0].isdigit()):
-            return run[0]
+        m = re.match(re.escape(CLAIM) + r"(\d+)(?!\S)", c.get("body") or "")
+        if m and (c.get("user") or {}).get("login") == CLAIMER:
+            return m[1]
     return ""
 
 

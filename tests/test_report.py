@@ -321,3 +321,12 @@ def test_duplicates_left_by_an_earlier_run_are_settled_by_the_next_report():
     _report(store)
     assert list(_open(store)) == [1] and len(store.notes[1]) == 1
     assert "Duplicate of #1" in store.notes[2][-1] and store.n == 2, "nothing new was created"
+
+
+def test_a_fenced_fault_detail_keeps_only_its_first_line_in_the_findings_table():
+    # a fence inside a table cell never closes, so the rest of the issue would render as code
+    from bot import report
+    fault = Finding(key="lock.lhpc", track="tip", status="fault", current="",
+                    detail="requirements.txt could not be refreshed\n```\npip: no\n```")
+    row = report.findings_table([fault]).splitlines()[-1]
+    assert row.endswith("| requirements.txt could not be refreshed |") and "```" not in row

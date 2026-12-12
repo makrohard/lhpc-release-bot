@@ -115,8 +115,8 @@ def test_pep621_dependencies_minus_direct_urls(tmp_path):
         '"core @ git+https://example.invalid/core.git@dev ; sys_platform == \'linux\'", '
         '"pyyaml>=6 ; python_version >= \'3.11\'"]\n')
     (tmp_path / "requirements.txt").write_text("ignored==1\n")
-    assert pc.declared(tmp_path, ()) == ["meshcore >= 2.3.15",
-                                         "pyyaml>=6 ; python_version >= '3.11'"]
+    assert pc.declared(tmp_path, ()) == ["meshcore>=2.3.15",              # as our code writes it
+                                         "pyyaml>=6; python_version >= '3.11'"]
 
 
 def test_requirements_txt_when_there_is_no_project_table_and_a_named_list_restricts(tmp_path):
@@ -171,6 +171,18 @@ def test_an_unread_option_line_is_the_checks_own_failure_not_dropped(tmp_path, l
     ("vendor/pkg-1.0.tar.gz", "a URL or path requirement"),
     ("file:vendor/pkg", "a URL or path requirement"),
     ("pkg-1.0-py3-none-any.whl", "a URL or path requirement"),                # an archive name
+    ("pkg-1.0.zip", "a URL or path requirement"),
+    ("pkg-1.0.zip[extra]", "a URL or path requirement"),          # pip drops the extras: a file
+    ("pkg-1.0-py3-none-any.whl[extra]", "a URL or path requirement"),
+    ("pkg-1.0.tar.gz [x] >=1", "a URL or path requirement"),
+    ("pkg (>=1", "a URL or path requirement"),
+    ("pkg >=1)", "a URL or path requirement"),
+    ("pkg==1.0 --hash=sha256:ab", "a URL or path requirement"),
+    ("pkg>=1.0.zip", "a URL or path requirement"),                # pip reads it all as a file
+    ("pkg===1.0.whl", "a URL or path requirement"),
+    ("pkg==1.0.tar.gz", "a URL or path requirement"),
+    ("pkg===/../../x/pkg-1.0.zip", "a URL or path requirement"),  # no `/` in a version
+    ("pkg==/abs/x", "a URL or path requirement"),
 ])
 def test_an_option_url_or_path_requirement_stops_in_either_source(tmp_path, source, line, stops):
     # pip reads such a pyproject string as an option, or fetches and builds what a URL or path
@@ -186,23 +198,88 @@ def test_an_option_url_or_path_requirement_stops_in_either_source(tmp_path, sour
     assert f"({line})" in got.value.observed and "by hand" in got.value.next_action
 
 
-@pytest.mark.parametrize("source", ["pyproject.toml", "requirements.txt"])
-def test_package_names_with_extras_versions_and_markers_reach_pip(tmp_path, source):
-    lines = ["aiohttp>=3.13.3", "click[x,y] >=8.0, <9", "tomli==2.2.1 ; python_version < '3.11'",
-             "pkg (>=1.0)", "zope.interface~=7.0", "requests"]
+def _declare(tmp: Path, source: str, lines) -> None:
     if source == "pyproject.toml":
-        (tmp_path / source).write_text("[project]\nname = \"x\"\ndependencies = ["
-                                       + ", ".join(f'"{ln}"' for ln in lines) + "]\n")
+        (tmp / source).write_text("[project]\nname = \"x\"\ndependencies = ["
+                                  + ", ".join(f"{ln!r}" for ln in lines) + "]\n")
     else:
-        (tmp_path / source).write_text("\n".join(lines) + "\n")
-    assert pc.declared(tmp_path, ()) == lines
+        (tmp / source).write_text("\n".join(lines) + "\n")
 
 
-def test_a_wrong_interpreter_names_the_pins_job_as_the_one_to_fix():
-    def py312(argv, *a, **k):
-        return subprocess.CompletedProcess(argv, 0, "/usr/bin/python3.12\n3.12.1 (main)\n", "")
+WRITTEN = {                                     # declared line -> what pip gets (same meaning)
+    "requests": "requests",
+    "requests >= 2.0, <3": "requests>=2.0,<3",
+    "pkg[a,b]>=1": "pkg[a,b]>=1",
+    "pkg (>=1.0)": "pkg>=1.0",
+    "pkg~=1.0": "pkg~=1.0",
+    "pkg===1.0": "pkg===1.0",
+    "pkg>=1.0,!=1.5": "pkg>=1.0,!=1.5",
+    "pkg==1.*": "pkg==1.*",
+    "pkg==1.0+local": "pkg==1.0+local",
+    "Pkg_Name.x": "Pkg_Name.x",
+    "uvicorn[standard]>=0.30": "uvicorn[standard]>=0.30",
+    'pkg>=1 ; python_version>"3.8"': 'pkg>=1; python_version>"3.8"',
+    "lib>=1.0,": "lib>=1.0",
+    "lib (>=1.0, <2,)": "lib>=1.0,<2",
+    "click[x,y] >=8.0, <9": "click[x,y]>=8.0,<9",
+    "tomli==2.2.1 ; python_version < '3.11'": "tomli==2.2.1; python_version < '3.11'",
+    "zope.interface~=7.0": "zope.interface~=7.0",
+}
+
+
+@pytest.mark.parametrize("source", ["pyproject.toml", "requirements.txt"])
+def test_pip_gets_only_what_our_code_writes_from_the_declared_lines(tmp_path, source):
+    _declare(tmp_path, source, list(WRITTEN))
+    assert pc.declared(tmp_path, ()) == list(WRITTEN.values())
+
+
+def test_a_named_list_keeps_the_written_line_of_its_name(tmp_path):
+    _declare(tmp_path, "requirements.txt", ["aiohttp>=3.13.3", "click[x] >=8.0,"])
+    assert pc.declared(tmp_path, ("click",)) == ["click[x]>=8.0"]
+
+
+REAL = {   # the six governed checkouts' declared lines at LHPC dev's pins (static, not fetched)
+    "loraham-meshtastic-bridge": ("pyproject.toml", ["protobuf>=6.31.1,<7"], None),
+    "meshchat": ("requirements.txt", ["aiohttp>=3.13.3", "cx_freeze>=7.0.0", "lxmf>=1.0.1",
+                                      "peewee>=3.18.1,<4.0.0", "rns>=1.3.7", "websockets>=16.0"],
+                 None),
+    "meshcore-cli": ("pyproject.toml", ["meshcore >= 2.3.24", "bleak >= 0.22", "zeroconf >= 0.131",
+                                        "prompt_toolkit >= 3.0.50", "requests >= 2.28.0"],
+                     ["meshcore>=2.3.24", "bleak>=0.22", "zeroconf>=0.131",
+                      "prompt_toolkit>=3.0.50", "requests>=2.28.0"]),
+    "meshcore-webui": ("pyproject.toml", [
+        "fastapi>=0.118", "uvicorn[standard]>=0.30", "pydantic>=2.7", "pydantic-settings>=2.4",
+        "sqlalchemy[asyncio]>=2.0.38", "aiosqlite>=0.20", "alembic>=1.13", "pywebpush>=2.3.0",
+        "cryptography>=42", "meshcore>=2.3.7", "python-multipart>=0.0.9", "httpx>=0.27",
+        "Pillow>=12.2,<13", "starlette>=1.0.1"], None),
+    "openhop-core": ("pyproject.toml", ["pycryptodome>=3.23.0", "PyNaCl>=1.5.0", "pyyaml>=6.0.0"],
+                     None),
+    "openhop-repeater": ("pyproject.toml", [
+        "openhop_core[hardware] @ git+https://github.com/openhop-dev/openhop_core.git@dev ; "
+        "sys_platform == 'linux'",
+        "openhop_core @ git+https://github.com/openhop-dev/openhop_core.git@dev ; "
+        "sys_platform != 'linux'",
+        "pyyaml>=6.0.0", "cherrypy>=18.0.0", "paho-mqtt>=1.6.0", "cherrypy-cors==1.7.0",
+        "psutil>=5.9.0", "pyserial>=3.5", "pyjwt>=2.8.0", "ws4py>=0.6.0"],
+        ["pyyaml>=6.0.0", "cherrypy>=18.0.0", "paho-mqtt>=1.6.0", "cherrypy-cors==1.7.0",
+         "psutil>=5.9.0", "pyserial>=3.5", "pyjwt>=2.8.0", "ws4py>=0.6.0"]),
+}
+
+
+@pytest.mark.parametrize("name", list(REAL))
+def test_the_governed_checkouts_declared_lines_are_written_unchanged_in_meaning(tmp_path, name):
+    source, lines, want = REAL[name]
+    _declare(tmp_path, source, lines)
+    assert pc.declared(tmp_path, ()) == (lines if want is None else want)   # None: same text
+
+
+@pytest.mark.parametrize("rc, out", [(0, "/usr/bin/python3.12\n3.12.1 (main)\n"), (1, "")],
+                         ids=["wrong-version", "cannot-be-run"])
+def test_a_wrong_interpreter_names_the_pins_job_as_the_one_to_fix(rc, out):
+    def py(argv, *a, **k):
+        return subprocess.CompletedProcess(argv, rc, out, "no such file")
     with pytest.raises(pc.CheckFailed) as got:
-        pc.interpreter("python3", runner=py312)
+        pc.interpreter("python3", runner=py)
     assert "the `pins` job" in got.value.next_action
 
 
@@ -268,6 +345,7 @@ class _Box:
             version, fetch_ok
         self.wheels.mkdir(exist_ok=True)
         self.calls = []
+        self.pip_in_empty_dir = []      # per pip call: ran in an empty dir beside the checkout
 
     def __call__(self, argv, cwd=None, timeout=900):
         self.calls.append(list(argv))
@@ -289,9 +367,12 @@ class _Box:
             # the scratch venv's python must still be on disk when the check calls it (lab r5:
             # the verbose re-run ran after its TemporaryDirectory was gone)
             assert Path(argv[0]).exists(), f"the scratch venv is gone: {argv[0]}"
+            d = Path(cwd) if cwd else None
+            self.pip_in_empty_dir.append(bool(d and d.is_dir() and not any(d.iterdir())
+                                              and (d.parent / "checkout").is_dir()))
             i = argv.index("-c")
             return pc.run([sys.executable, *argv[1:i], "--no-index", "--find-links",
-                           str(self.wheels), "--disable-pip-version-check", *argv[i:]])
+                           str(self.wheels), "--disable-pip-version-check", *argv[i:]], cwd=cwd)
         raise AssertionError(f"unexpected argv {argv}")
 
 
@@ -328,6 +409,16 @@ def test_a_raised_floor_stops_naming_the_requirement_and_the_pin(tmp_path, pin, 
         assert f"`src/cli` {SHA[:9]}: fits cli-constraints.txt" in line
     assert (lhpc / "lhpc" / "data" / "cli-constraints.txt").read_text() == \
         f"# pinned\nfixture-core=={pin}\n"                      # never written
+
+
+def test_pip_runs_in_an_empty_directory_on_the_check_and_on_the_cause_re_run(tmp_path):
+    # a relative requirement text can then name no local file or directory
+    box = _Box(tmp_path, _checkout(tmp_path))
+    for v in ("1.9", "2.0"):
+        _wheel(box.wheels, "fixture-core", v)
+    with pytest.raises(pc.CheckFailed):
+        pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, _moved("src/cli"), runner=box)
+    assert box.pip_in_empty_dir == [True, True]
 
 
 def test_a_transitive_conflict_names_the_real_requirement_and_its_pin(tmp_path):

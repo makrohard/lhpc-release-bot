@@ -395,10 +395,10 @@ and these repository permissions: Contents read/write, Actions read/write, Issue
 Pull requests read/write. It is never given administration; ruleset changes are the
 maintainer's own.
 
-The first stage checks it can authenticate and reach all three repositories before anything
-else, and reports its expiry in the summary and in every issue. This repository's own
-`GITHUB_TOKEN` writes the attempt and failure issues, so a run whose release token has expired
-can still say that is what happened.
+The `plan` stage checks it can authenticate and reach all three repositories before it does
+anything else (the `pins` job runs first, without the release token), and reports its expiry
+in the summary and in every issue. This repository's own `GITHUB_TOKEN` writes the attempt and
+failure issues, so a run whose release token has expired can still say that is what happened.
 
 Both tokens are set as env only on the steps that run the bot (`python -m bot.cli ...`), never
 on the whole workflow, so no action step (checkout, setup-python) holds the release token;

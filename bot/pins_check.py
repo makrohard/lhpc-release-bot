@@ -35,10 +35,14 @@ CONSTRAINTS = re.compile(r"^\{asset\}/(?P<file>[A-Za-z0-9._-]+-constraints\.txt)
 RUNTIME_SRC = re.compile(r"^\{runtime\}/(?P<path>src/[A-Za-z0-9._-]+)$")
 NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 NAMED_URL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*@")   # PEP 508 `name @ url`
-# The only declared form pip may get (before a `;` marker): a PEP 508 name, extras, versions.
-_OP = r"(?:===|~=|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+"
-REQUIREMENT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*(?:\[[A-Za-z0-9._,\s-]*\])?"
-                         rf"\s*(?:\(?\s*{_OP}(?:\s*,\s*{_OP})*\s*\)?)?")
+# The only declared form read (before a `;` marker): a PEP 508 name, extras, versions. A version
+# is a closed charset (no `/`, blank, `,`, `;`, parenthesis), so no path or URL fits in it.
+_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+_SPEC = r"(?:===|~=|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+"
+_SPECS = rf"{_SPEC}(?:\s*,\s*{_SPEC})*(?:\s*,)?"
+LINE = re.compile(rf"(?P<name>{_NAME})\s*"
+                  rf"(?:\[\s*(?P<extras>{_NAME}(?:\s*,\s*{_NAME})*)?\s*,?\s*\])?"
+                  rf"\s*(?:\(\s*(?P<pspecs>{_SPECS})\s*\)|(?P<specs>{_SPECS}))?")
 ARCHIVE = (".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz",
            ".tar.lz", ".tlz", ".tar.lzma")             # a file name pip would install, not a name
 CONFLICT_MAX = 4000
@@ -445,9 +449,10 @@ def _read(path: Path, what: str) -> str:
 
 
 def declared(base: Path, names: tuple, what: str = "the checkout") -> list:
-    """The requirements a checkout declares statically: `[project] dependencies`, else
-    `requirements.txt`. A direct-URL requirement (`name @ git+…`) is dropped: such a source has
-    its own pin. For a named-list step, only those names (a bare name where none is declared).
+    """The requirements a checkout declares statically (`[project] dependencies`, else
+    `requirements.txt`), each as `written()` writes it. A direct-URL requirement (`name @ git+…`)
+    is dropped: such a source has its own pin. For a named-list step, only those names (a bare
+    name where none is declared).
     Every way the metadata cannot be read is a CheckFailed naming `what` and the file."""
     reqs = None
     pp = base / "pyproject.toml"
@@ -482,18 +487,38 @@ def declared(base: Path, names: tuple, what: str = "the checkout") -> list:
     # Any other line that is not a package name with versions stops too (a URL, a path, an
     # archive): it names no package this check can pin, and pip would fetch and build whatever it
     # points at. A named URL (`name @ url`) is not one: it is dropped below (its own pin).
-    direct = [r for r in reqs if not NAMED_URL.match(h := r.split(";", 1)[0].strip())
-              and (not REQUIREMENT.fullmatch(h) or h.lower().endswith(ARCHIVE))]
-    if direct:
-        raise CheckFailed(f"{what}: {source} has a URL or path requirement this check does not "
-                          f"read ({direct[0]})", by_hand)
-    reqs = [r for r in reqs if not NAMED_URL.match(r.strip())]       # PEP 508 `name @ url`
+    # pip gets only what our code writes from the parse, never the checkout's text.
+    parsed = []
+    for r in reqs:
+        if NAMED_URL.match(r.split(";", 1)[0].strip()):              # PEP 508 `name @ url`
+            continue
+        if not (w := written(r)):
+            raise CheckFailed(f"{what}: {source} has a URL or path requirement this check does "
+                              f"not read ({r})", by_hand)
+        parsed.append(w)
     if not names:
-        return reqs
+        return [line for _, line in parsed]
     want = {canonical(n) for n in names}
-    keep = [r for r in reqs if NAME.match(r) and canonical(NAME.match(r)[1]) in want]
-    have = {canonical(NAME.match(r)[1]) for r in keep}
-    return keep + [n for n in names if canonical(n) not in have]
+    keep = [(name, line) for name, line in parsed if canonical(name) in want]
+    have = {canonical(name) for name, _ in keep}
+    return [line for _, line in keep] + [n for n in names if canonical(n) not in have]
+
+
+def written(line: str):
+    """(name, requirement) for one declared line: the requirement written by our code from one
+    parse (name, extras, versions without blanks, the marker as written). None when the line is
+    not that form, or its name or written head ends in an archive name (pip installs that file;
+    pip also reads `pkg>=1.0.zip` as one)."""
+    head, _, marker = line.partition(";")
+    m = LINE.fullmatch(head.strip())
+    if not m or m["name"].lower().endswith(ARCHIVE):
+        return None
+    extras = [e.strip() for e in (m["extras"] or "").split(",") if e.strip()]
+    specs = [re.sub(r"\s+", "", s) for s in re.findall(_SPEC, m["pspecs"] or m["specs"] or "")]
+    out = m["name"] + (f"[{','.join(extras)}]" if extras else "") + ",".join(specs)
+    if out.lower().endswith(ARCHIVE):
+        return None
+    return m["name"], out + (f"; {marker.strip()}" if marker.strip() else "")
 
 
 def _conflict(output: str):
@@ -557,11 +582,13 @@ def resolve(python: str, reqs: list, constraints: Path, tmp: Path, extra=(), run
             clock=None, quiet=True):
     """pip's resolver, nothing installed: (returncode, stderr; with quiet=False stdout + stderr,
     where pip prints the conflict's cause). `--` ends pip's options, so no requirement is read
-    as one."""
+    as one; pip runs in an empty directory."""
     argv = [python, "-m", "pip", "install", "--dry-run", "--ignore-installed",
             *(["--quiet"] if quiet else []), "--report", str(tmp / "report.json"), *extra, "-c",
             str(constraints), "--", *reqs]
-    r = (clock or Clock()).call(runner, argv)
+    cwd = tmp / "pip-cwd"                  # empty: no relative requirement names a local file
+    cwd.mkdir(exist_ok=True)               # the cause re-run uses the same tmp
+    r = (clock or Clock()).call(runner, argv, cwd=str(cwd))
     return r.returncode, r.stderr if quiet else (r.stdout or "") + (r.stderr or "")
 
 
