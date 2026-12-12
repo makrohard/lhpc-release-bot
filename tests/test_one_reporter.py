@@ -149,6 +149,7 @@ def test_the_tokens_reach_the_bots_own_steps_only():
     wf = _release()
     tokens = {"AUTO_RELEASE_TOKEN", "GITHUB_TOKEN"}
     assert not tokens & set(wf["env"])
+    assert all(not tokens & set(job.get("env", {})) for job in wf["jobs"].values())  # job-level
     steps = [s for job in wf["jobs"].values() for s in job["steps"]]
     bot = [s for s in steps if str(s.get("run", "")).startswith("python -m bot.cli ")
            and s["run"] != "python -m bot.cli pins"]
