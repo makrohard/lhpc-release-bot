@@ -1,8 +1,8 @@
-"""LHPC's own Python pins, checked in `prepare` (bot/pins_check.py, PLAN-bot-lockregen-NOTE v7).
+"""LHPC's own Python pins, checked in `prepare` (bot/pins_check.py).
 
-B (finding 138): a moved checkout installed against `{asset}/<name>-constraints.txt` is resolved
-against that file with pip's own resolver before anything is pushed. The resolver itself is real
-here: pip with `--no-index --find-links` over wheels built in the test, so no network.
+A moved checkout installed against `{asset}/<name>-constraints.txt` is resolved against that
+file with pip's own resolver before anything is pushed. The resolver itself is real here: pip
+with `--no-index --find-links` over wheels built in the test, so no network.
 """
 from __future__ import annotations
 
@@ -149,9 +149,9 @@ def test_unreadable_metadata_is_the_checks_own_failure(tmp_path, bad):
                                   "--find-links wheels", "--trusted-host x.invalid", "--pre",
                                   "--prefer-binary", "--only-binary :all:", "--no-binary :all:"])
 def test_an_unread_option_line_is_the_checks_own_failure_not_dropped(tmp_path, line):
-    # W8/W9 F1: an include's floors would be skipped, so the check could pass unread; pip's own
-    # option grammar (shlex, long-option prefixes, attached values) hides it, so every option line
-    # stops, index options too
+    # an include's floors would be skipped, so the check could pass unread; pip's own option
+    # grammar (shlex, long-option prefixes, attached values) hides it, so every option line stops,
+    # index options too
     (tmp_path / "requirements.txt").write_text(f"aiohttp>=3.13.3\n{line}\n")
     (tmp_path / "floor.txt").write_text("fixture-core>=2.0\n")
     with pytest.raises(pc.CheckFailed, match=r"has an option line this check does not read \("
@@ -364,8 +364,8 @@ class _Box:
         if argv[:3] == [pc.PYTHON, "-m", "venv"]:
             return pc.run([sys.executable, "-m", "venv", "--without-pip", argv[3]])
         if "--dry-run" in argv:            # real pip, offline, from the test's interpreter
-            # the scratch venv's python must still be on disk when the check calls it (lab r5:
-            # the verbose re-run ran after its TemporaryDirectory was gone)
+            # the scratch venv's python must still be on disk when the check calls it, also for the
+            # verbose re-run
             assert Path(argv[0]).exists(), f"the scratch venv is gone: {argv[0]}"
             d = Path(cwd) if cwd else None
             self.pip_in_empty_dir.append(bool(d and d.is_dir() and not any(d.iterdir())
@@ -416,7 +416,7 @@ def test_a_raised_floor_stops_naming_the_requirement_and_the_pin(tmp_path, pin, 
 
 def test_pip_runs_in_an_empty_directory_on_the_check_and_on_the_cause_re_run(tmp_path):
     # a relative requirement text can then name no local file or directory; each pip call gets
-    # its own fresh directory, so the cause re-run never sees what the check's run left (G2 754 N1)
+    # its own fresh directory, so the cause re-run never sees what the check's run left
     box = _Box(tmp_path, _checkout(tmp_path))
     for v in ("1.9", "2.0"):
         _wheel(box.wheels, "fixture-core", v)
@@ -426,7 +426,7 @@ def test_pip_runs_in_an_empty_directory_on_the_check_and_on_the_cause_re_run(tmp
 
 
 def test_a_transitive_conflict_names_the_real_requirement_and_its_pin(tmp_path):
-    # W8 F2: with --quiet pip names only its target ("Cannot install fixture-mid==1.0"); the cause
+    # with --quiet pip names only its target ("Cannot install fixture-mid==1.0"); the cause
     # is read from one more run without --quiet
     co = tmp_path / "fixture-checkout"
     co.mkdir()
@@ -445,7 +445,7 @@ def test_a_transitive_conflict_names_the_real_requirement_and_its_pin(tmp_path):
 
 
 def test_a_compatible_requirement_listed_first_is_not_named_as_the_conflict(tmp_path):
-    # W9 F2: pip lists the direct fixture-core>=1.0 before the transitive >=2.0; only the one that
+    # pip lists the direct fixture-core>=1.0 before the transitive >=2.0; only the one that
     # excludes the pin is named
     co = tmp_path / "fixture-checkout"
     co.mkdir()
@@ -471,7 +471,7 @@ def test_no_provable_pair_gives_the_generic_stop():
 
 
 def test_an_abbreviated_include_with_a_conflicting_floor_stops_before_pip(tmp_path):
-    # W9 F1, the auditor's case: pip reads `--requiremen=floor.txt` and fails on fixture-core>=2.0
+    # pip reads `--requiremen=floor.txt` and fails on fixture-core>=2.0
     co = tmp_path / "fixture-checkout"
     co.mkdir()
     (co / "requirements.txt").write_text("fixture-core>=1.0\n--requiremen=floor.txt\n")
@@ -663,7 +663,7 @@ def test_a_call_past_its_bound_is_a_failed_call_not_an_exception(tmp_path):
 
 
 def test_a_program_that_cannot_start_or_prints_bytes_is_a_failed_call_not_an_exception(tmp_path):
-    # W8 F3: only TimeoutExpired was caught; FileNotFoundError and UnicodeDecodeError escaped
+    # a start failure or undecodable output is a failed call, like a timeout
     r = pc.run([str(tmp_path / "no-such-python3.13"), "-c", "pass"])
     assert r.returncode == 127 and "could not be started" in r.stderr
     r = pc.run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes([0xff, 0xfe]))"])
@@ -829,7 +829,7 @@ def test_a_lock_that_is_not_text_is_the_checks_own_failure(tmp_path):
 
 
 def test_check_lock_fails_when_main_has_no_requirements_txt(tmp_path):
-    """A missing lock stops `prepare` (was a silent skip): LHPC `main` carries it since 0.16.3."""
+    """A missing lock stops `prepare`: LHPC `main` carries it."""
     box = _Compile(COMPILED)
     with pytest.raises(pc.CheckFailed, match="LHPC `main` has no requirements.txt"):
         pc.check_lock(tmp_path, runner=box)

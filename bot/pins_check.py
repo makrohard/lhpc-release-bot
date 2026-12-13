@@ -1,4 +1,4 @@
-"""LHPC's own Python pins, checked in `prepare` before anything is pushed (PLAN-bot-lockregen-NOTE).
+"""LHPC's own Python pins, checked in `prepare` before anything is pushed.
 
 The lock check: `requirements.txt` on `main` must be what its pyproject resolves to on the
 interpreter the image runs. It is regenerated outside the checkout and compared by CONTENT — per
@@ -6,7 +6,7 @@ requirement (name, version, environment marker, hashes) — so the file's own he
 pip-tools puts the build backend are layout, not a difference. The bot rewrites it only through
 its `lhpc-libraries` input, within each library's major.
 
-The constraints check (finding 138): a component whose build installs against
+The constraints check: a component whose build installs against
 `{asset}/<name>-constraints.txt` breaks the whole run at prove when its upstream raises a dependency
 floor above what that file pins: pip's ResolutionImpossible there is unattributable. So every moved
 checkout such a step installs is resolved against its constraints file HERE, with pip's own
@@ -122,9 +122,9 @@ def interpreter(python: str, runner=run, clock=None) -> tuple:
     return exe, version.split()[0]
 
 
-# ---- A: requirements.txt is what its pyproject resolves to ------------------------------------
+# ---- the lock check: requirements.txt is what its pyproject resolves to -----------------------
 
-LOCK = "requirements.txt"  # LHPC's lock (`requirements.lock` up to LHPC 0.16.2)
+LOCK = "requirements.txt"  # LHPC's lock
 
 # pip-tools 7.4.1 crashes on pip 25.x ("'function' object has no attribute 'cache_clear'"), so
 # both are pinned. `--no-annotate`: no `# via` lines naming this run's temp path. `--build-deps-for
@@ -181,7 +181,7 @@ REMEDY = ("On `dev`, run the command in the bot's `prepare` (bot/pins_check.py),
 
 
 def check_lock(lhpc: Path, runner=run, python=PYTHON, clock=None) -> str:
-    """A. Returns the summary line; raises CheckFailed on a difference or on any failure."""
+    """The lock check: the summary line, or CheckFailed on a difference or on any failure."""
     text = _committed_lock(lhpc)
     clock = clock or Clock()
     exe, version = interpreter(python, runner, clock)
@@ -373,7 +373,7 @@ def write_lock(lhpc: Path, entries) -> None:
     (lhpc / LOCK).write_text(head + render(entries))
 
 
-# ---- B: a moved constraints-pinned checkout still fits its constraints file --------------------
+# ---- the constraints check: a moved constraints-pinned checkout still fits its file -----------
 
 @dataclass(frozen=True)
 class Governed:
@@ -422,8 +422,8 @@ def governed(manifest_text: str) -> list:
             runtime = [RUNTIME_SRC.match(a)["path"] for s in steps for a in _pip_install(s)
                        if RUNTIME_SRC.match(a)]
             for argv in steps:
-                # every `-c`, not the first: MeshChat's step names the node's wheel constraint
-                # (`.venv/...`) before its own file, and reading only the first hid the step
+                # every `-c`, not only the first: MeshChat's step names the node's wheel constraint
+                # (`.venv/...`) before its own file
                 m = next((CONSTRAINTS.match(argv[i + 1]) for i, tok in enumerate(argv[:-1])
                           if tok in ("-c", "--constraint") and CONSTRAINTS.match(argv[i + 1])), None)
                 args = _pip_install(argv)
@@ -557,7 +557,7 @@ def _release(text: str):
 
 
 def _excludes(req: str, pin: str) -> bool:
-    """True only when `req` provably excludes the version `pin` (`name==X`) fixes (W9 F2): one
+    """True only when `req` provably excludes the version `pin` (`name==X`) fixes: one
     clause rules it out, comparing plain release numbers (`1.9` = `1.9.0`). A pre-release, a
     wildcard or anything else is not proven, so the caller gives the generic stop."""
     pinned = CLAUSE.fullmatch(pin[NAME.match(pin).end():].split(";", 1)[0])
@@ -593,8 +593,8 @@ def resolve(python: str, reqs: list, constraints: Path, tmp: Path, extra=(), run
 
 def check_constraints(lhpc: Path, manifest_text: str, moved, runner=run, python=PYTHON,
                       clock=None) -> str:
-    """B. `moved` = the findings that move (key = source path, candidate, remote). Returns the
-    summary line; raises CheckFailed on a conflict or on any failure to judge."""
+    """The constraints check. `moved` = the findings that move (key = source path, candidate,
+    remote). Returns the summary line; raises CheckFailed on a conflict or a failure to judge."""
     by_path = {f.key: f for f in moved}
     todo = [g for g in governed(manifest_text) if g.checkout in by_path]
     if not todo:

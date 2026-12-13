@@ -15,12 +15,10 @@ import json
 import re
 import tomllib
 
-# What the release lane writes at a genuine per-stack assertion. The lane owns the grammar; this
-# is the only place that reads it, and an annotation that does not match is not attribution.
-# The grammar `lhpc_testlab.release.stack_regression` publishes, copied deliberately: the lane
-# owns it and documents it, and this is the only program that reads it. Searched, never anchored
-# — pytest prefixes explanation lines with "E   " and the message with "AssertionError: ". The
-# trailing boundary matters: without it `phase=installx` would read as `install`.
+# The grammar `lhpc_testlab.release.stack_regression` writes at a genuine per-stack assertion,
+# copied deliberately: the lane owns and documents it, this is its only reader, and an annotation
+# that does not match is not attribution. Searched, never anchored: pytest prefixes "E   " and
+# "AssertionError: ". The trailing boundary keeps `phase=installx` from reading as `install`.
 REGRESSION = re.compile(r"STACK-REGRESSION stack=(?P<stack>[a-z0-9][a-z0-9_-]*) "
                         r"phase=(?P<phase>install|build|start|readiness)(?=\s|$)")
 
@@ -176,11 +174,9 @@ def freeze_edit(policy_text: str, keys: dict, reason: str, until: str = "") -> s
     hold on top. An entry that is already frozen is left exactly as it is: a hold somebody else
     wrote, for their own reason, is not this run's to overwrite.
 
-    The result is PARSED and compared before it is returned, because this edits TOML as text and
-    a textual edit can land somewhere convincing and wrong — a header that also appears inside a
-    comment wins the search, and the freeze then sits at the top level where it holds nothing
-    while every later read still finds the entry unfrozen. An incident that says a pin is held
-    while it moves is the worst outcome this feature has, so the edit proves itself.
+    The result is PARSED and compared before it is returned: a textual TOML edit can land somewhere
+    convincing and wrong (a header inside a comment wins the search, the freeze then holds nothing),
+    and an incident that says a pin is held while it moves is the worst outcome this feature has.
     """
     text = policy_text
     for key in sorted(keys):

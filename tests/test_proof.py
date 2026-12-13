@@ -476,9 +476,9 @@ def test_the_lane_job_name_is_the_one_the_workflow_declares():
 
 
 def test_only_the_lane_may_be_an_outcome_and_only_when_it_failed():
-    """Two rules in one place, because both were wrong once. A job that is not the lane going red
-    must suppress attribution, and a CANCELLED lane must too — pytest still writes its JUnit on
-    interrupt, so a cancelled run publishes a partial file with a marked failure in it."""
+    """Only a failed lane is an outcome. A job that is not the lane going red must suppress
+    attribution, and a CANCELLED lane must too — pytest still writes its JUnit on interrupt, so a
+    cancelled run publishes a partial file with a marked failure in it."""
     identity, offlane, outcome = _split(conclusion="failure",
                                        jobs={LANE_JOB: {"conclusion": "failure"}})
     assert outcome and not identity and not offlane
@@ -493,8 +493,8 @@ def test_only_the_lane_may_be_an_outcome_and_only_when_it_failed():
 
 
 def test_a_red_lane_is_an_outcome_not_a_reason_to_distrust_the_run():
-    """The defect this exists for: a failed lane always put a problem in the list, so the "no
-    other problems" condition was never true and no failure could ever name its stack."""
+    """A failed lane is not a problem with the run: the "no other problems" condition must hold
+    for a red lane, or no failure could ever name its stack."""
     identity, offlane, outcome = _split(conclusion="failure",
                                        jobs={"release-verify": {"conclusion": "failure"}})
     assert identity == [] and offlane == [], (identity, offlane)
@@ -522,11 +522,9 @@ def test_a_non_lane_job_that_is_merely_cancelled_measured_nothing():
 
 
 def test_a_red_job_that_ran_on_another_commit_measured_nothing_here():
-    """The order of the checks decides this, and it was wrong. `ran on another commit` was a later
-    branch of the same chain as `conclusion != success`, so a RED job was classified by its
-    conclusion and never reached the commit test at all — a job that failed on somebody else's
-    commit counted as a measurement of this one. `_verify_baseline` would then have reported the
-    held composition broken, and settled the parent, on evidence that answered for nothing."""
+    """`ran on another commit` is checked before `conclusion != success`: a RED job that failed on
+    somebody else's commit measured nothing here, and must not report the held composition broken
+    or settle the parent."""
     identity, offlane, outcome = _split(
         jobs={"testlab": {"conclusion": "failure", "head_sha": OTHER}})
     assert offlane == [] and outcome == [], (offlane, outcome)
@@ -603,10 +601,10 @@ def test_every_job_after_release_survives_a_skipped_build():
     """`build` is SKIPPED on every release that moves no binary-covered pin, and GitHub
     propagates a skip down the chain to any job whose `if` keeps the implicit `success()`.
 
-    v0.3.14 proved it the expensive way: the controller released, the image was cut, and `dev`
-    was silently left behind because `integrate` never ran. Every job after `release` therefore
-    needs a status function — and `!cancelled()` rather than `always()`, so a cancelled run does
-    not fast-forward `dev` or close an attempt behind the operator's back.
+    Then the controller is released and the image cut while `dev` is silently left behind,
+    because `integrate` never ran. Every job after `release` therefore needs a status function,
+    `!cancelled()` rather than `always()`, so a cancelled run does not fast-forward `dev` or
+    close an attempt behind the operator's back.
     """
     import re
     from pathlib import Path
@@ -661,8 +659,8 @@ def test_unreadable_and_red_are_never_both_reported():
 
 
 def test_a_testlab_run_without_its_slow_build_job_is_not_proof():
-    # The release requires the slow-target build proof (decision b): a testlab run whose
-    # slow-build job was skipped concludes success, and must still not count.
+    # The release requires the slow-target build proof: a testlab run whose slow-build job was
+    # skipped concludes success, and must still not count.
     lane = [{"name": n, "conclusion": "success", "head_sha": CAND} for n in REQUIRED_TESTLAB]
     skipped = [dict(j, conclusion="skipped") if j["name"] == "slow-build" else j for j in lane]
     identity, offlane, outcome = _run_problems(FakeCtx(skipped), att(), "testlab", rec(), run(),
@@ -671,7 +669,7 @@ def test_a_testlab_run_without_its_slow_build_job_is_not_proof():
 
 
 def test_a_prove_stop_names_each_failing_job_with_its_last_lines():
-    """D7: the diagnostics are links to the red runs with their failing jobs and log tails, not
+    """The diagnostics are links to the red runs with their failing jobs and log tails, not
     bare run ids."""
     import pytest
 
@@ -835,9 +833,8 @@ UNSTATED_JOB = "  meshcore-host:\n    runs-on: x\n"
     ("", 370),                                    # unreadable: the same, never shorter
 ])
 def test_the_ci_wait_is_the_candidates_longest_job_ceiling_plus_the_margin(text, minutes):
-    # A bound below the CI's own ceiling called a green, still-running CI "not finished" (the
-    # rehearsal's R2: CI 49 min against a constant 40 min). A job without timeout-minutes runs
-    # up to GitHub's 360, a step-level one is not the job's ceiling.
+    # A bound below the CI's own ceiling calls a green, still-running CI "not finished". A job
+    # without timeout-minutes runs up to GitHub's 360, a step-level one is not the job's ceiling.
     assert cli.ci_bound(text) == minutes * 60
 
 

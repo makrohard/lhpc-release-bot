@@ -253,7 +253,7 @@ class Ctx:
 # ---------------------------------------------------------------------------- stage: plan
 
 
-# The lane's typed transfer failure (the contract with the testlab lanes, determinism M4): the
+# The lane's typed transfer failure (the contract with the testlab lanes): the
 # first line of an assertion message, searched in the failure's message and text.
 EXTERNAL = re.compile(r"EXTERNAL-UNAVAILABLE what=([a-z0-9][a-z0-9_.:-]*)(?=\s|$)")
 # The only jobs that write a JUnit the bot can read per attempt: (artifact, member).
@@ -349,7 +349,7 @@ def _wait(ctx, rec: dict, bound: float, att: Attempt | None = None, number: int 
 def tag_problems(ctx, current: str, version: str, base_sha: str) -> list:
     """Why `version` (main's version + 1) cannot be the next release, before anything is
     published. Main's own version must be tagged ON main (the tag's commit is main or an
-    ancestor of it; rule A12 releases main's later commits as the next patch) and that commit
+    ancestor of it; main's later commits release as the next patch) and that commit
     must declare the version; the next tag must still be free."""
     problems, tag = [], f"v{current}"
     tagged = ctx.gh.ref(LHPC, f"tags/{tag}")                 # an annotated tag is peeled
@@ -504,7 +504,7 @@ def stage_pins(ctx: Ctx) -> int:
                 _edit(lhpc, moved, version, locks)
             except Exception as exc:                   # noqa: BLE001
                 # Not this job's to report: the plan makes the same edit and meets it there,
-                # or returns before it (a held version), as it did before the split.
+                # or returns before it (a held version).
                 print(f"pins: the edit failed ({type(exc).__name__}: {exc}); not checked")
                 ctx.out(pins=json.dumps(out))
                 return 0
@@ -736,14 +736,10 @@ def stage_plan(ctx: Ctx) -> int:
         ctx.out(proceed="false")
         print("watch-only: reported, nothing else.")
         return 0
-    # BEFORE either branch. The no-move path used to return without claiming, so a child that
-    # found nothing eligible did real work — it dispatched proof — while the incident still said
-    # the retry was unclaimed and a second child could take it.
-    # Validate BEFORE claiming. A child that must refuse — the base moved, or the hold it was
-    # sent to prove has been thawed — would otherwise consume the one claim the hold is owed and
-    # leave the incident with a claim that led nowhere. The claim itself still settles races: it
-    # re-reads the incident and stands down if another run got there first.
-    # The version check is validation too: a move that cannot be released must not spend a claim.
+    # Validate BEFORE claiming, claim BEFORE either branch. A child that must refuse (base moved,
+    # hold thawed, a version that cannot be released) must not spend the one claim the hold is
+    # owed; one that found nothing eligible still claims before it dispatches proof. The claim
+    # settles races: it re-reads the incident and stands down if another run got there first.
     current = cl.current_version((lhpc / "pyproject.toml").read_text())
     version = cl.next_patch(current)
     ctx.version = version
@@ -770,9 +766,8 @@ def stage_plan(ctx: Ctx) -> int:
 
     if not moved:
         # A retry exists BECAUSE a stack was held. With nothing else eligible there is no
-        # candidate to build, but the held baseline has still never been proved as a whole — so
+        # candidate to build, but the held baseline has still never been proved as a whole, so
         # prove it once, here, and publish nothing: no branch, no binary, no release, no image.
-        # Without this the retry returned "nothing to do" and the hold went unverified.
         if ctx.retry_of:
             report_retry_outcome(ctx, "nothing eligible moved; proving the held baseline only")
             verdict, proof = _verify_baseline(ctx, [f for f in found if f.status == "frozen"],
@@ -814,9 +809,8 @@ def stage_plan(ctx: Ctx) -> int:
                    "Nothing was pushed. Fix the edit rule in `bot/manifest.py`.",
                    code="pin-contract")
     # LHPC's own Python pins (bot/pins_check.py): checked by the token-free `pins` job on the
-    # same edit, before anything is pushed. Its result is raised HERE, where the checks ran
-    # before the split, so every earlier return (watch-only, a held version, nothing moved)
-    # stays as it was. Its texts are untrusted: fenced.
+    # same edit, before anything is pushed. Its result is raised here, after every earlier return
+    # (watch-only, a held version, nothing moved). Its texts are untrusted: fenced.
     if pins_out.get("checked") is not True:
         raise Stop("prepare", "the `pins` job did not check this candidate.",
                    "Re-run. Nothing was pushed.", code="pins-stale")
@@ -900,17 +894,10 @@ def release_commit(lhpc: Path, candidate: str, base: str, version: str) -> str:
                "-m", f"{version} (released from main)", cwd=lhpc)
 
 
-# The wall-clock a publishing run may need, including settling and undoing itself. Derived from
-# the release workflow's own job ceilings rather than estimated, because a token that expires
-# mid-image leaves a released controller with no image and no credential to repair it — the one
-# state this check exists to prevent:
-#
-#   plan 35 + build 210 x 2 stacks (max-parallel: 1) + prove 300 + release 20 + integrate 20
-#   + image 350 + finalize 20 + recover 150  =  1315 min  =  21.9 h
-#
-# Two stacks, not three: the daemon's sources are all `manual` in policy, so the bot can only
-# ever dispatch meshtastic and meshcom. `tests/test_proof.py` re-derives this from the workflow
-# and fails if a ceiling is raised without raising this.
+# The wall-clock a publishing run may need (with settling and undoing), from the release
+# workflow's job ceilings, two stacks (the daemon's sources are all `manual`): plan 35 + build
+# 210 x 2 (max-parallel: 1) + prove 300 + release 20 + integrate 20 + image 350 + finalize 20 +
+# recover 150 = 1315 min = 21.9 h. tests/test_proof.py re-derives it from the workflow.
 MUTATION_BUDGET_H = 22
 # One weekly cycle plus a day, so a token that will die before the next scheduled run says so
 # while somebody is still watching this one.
@@ -976,20 +963,10 @@ def _graywolf_sums(version: str) -> dict:
 def _verify_baseline(ctx: Ctx, frozen, ref: str) -> tuple:
     """Prove the held baseline once, on ONE named commit, and report. Mutates nothing.
 
-    This is the whole of what a frozen-only retry can honestly do: there is no candidate, so
-    there is nothing to release — but "we held a stack and never checked the result" is not an
-    outcome anybody should accept either.
-
-    The ref is passed IN, from the parent's own record — not resolved from this run's
-    environment. A retry dispatched by hand with some other ref would otherwise prove a
-    composition its parent never held, which is the same class of mistake as reading a child's
-    publication mode from the environment.
-
-    Bound to a commit, not to a branch name. A branch is mutable: a queued lane could run against
-    a different commit and be reported as proof of the composition being held, which is the same
-    unbound-evidence mistake the prove stage exists to prevent. The commit is captured first, the
-    required-case contract is read AT it, and the run is checked against it by the same identity
-    rules — right SHA, right workflow, right attempt, required jobs green.
+    The ref comes from the parent's own record, never from this run's environment, so a retry
+    dispatched by hand cannot prove a composition its parent never held. The commit is captured
+    first, the required-case contract is read AT it, and the run is checked by the same identity
+    rules: right SHA, right workflow, right attempt, required jobs green.
     """
     held = ", ".join(f.key for f in frozen) or "nothing"
     baseline = ctx.gh.ref(LHPC, f"heads/{ref}")
@@ -999,11 +976,9 @@ def _verify_baseline(ctx: Ctx, frozen, ref: str) -> tuple:
         # broken when nothing was measured at all.
         ctx.summary(f"\nThe held baseline could not be proved: `{ref}` could not be read.")
         return "unproven", {}
-    # Dispatched at the REF, bound to the SHA. `workflow_dispatch` resolves a branch or a tag
-    # and refuses a bare commit ("No ref found for: …"), which is how this path failed the first
-    # time it ever ran: the frozen-only proof could not start at all. Binding is unchanged and
-    # still does the real work — the run's own head is compared with the baseline captured
-    # above, and the check below refuses a ref that moved while the proof was in flight.
+    # Dispatched at the REF, bound to the SHA: `workflow_dispatch` takes a branch or a tag and
+    # refuses a bare commit. The run's own head is compared with the baseline captured above, and
+    # the check below refuses a ref that moved while the proof was in flight.
     run_id = ctx.gh.dispatch(LHPC, TESTLAB_WORKFLOW, ref, {"release_verify": "true"})
     rec = ctx.record_run(LHPC, run_id)
     run = _wait(ctx, rec, BOUNDS["testlab"])
@@ -1019,31 +994,15 @@ def _verify_baseline(ctx: Ctx, frozen, ref: str) -> tuple:
                      f"answers for a commit that is no longer released")
     problems = identity + offlane + outcome + unreadable + red + moved
 
-    # `failed` is reserved for a MEASURED negative, and that takes PRECEDENCE, not a majority
-    # vote. Anything saying this evidence cannot be trusted to describe the held composition —
-    # a run that is not the one dispatched, a cancelled or timed-out run, a missing or unparsable
-    # artifact, no case list, a ref that moved under the proof — makes the answer "could not
-    # check", however red the rest of it looks.
-    #
-    # Reading it as `outcome or red` alone was wrong in exactly the combination that matters: red
-    # evidence from an INVALID execution was reported as a measured failure, which says a held
-    # composition is broken on the strength of a run that never answered for it, and discharges a
-    # retry that measured nothing. Each half had a test; their combination did not.
+    # `failed` is reserved for a MEASURED negative, and doubt takes PRECEDENCE over red: a run
+    # that is not the one dispatched, a cancelled or timed-out run, a missing or unparsable
+    # artifact, no case list, or a ref that moved makes the answer "could not check".
     uncheckable = identity + unreadable + moved
     measured = bool(outcome or red or offlane) and not uncheckable
-    # `unreadable` is in that list ON PURPOSE, and it has a cost worth knowing. A lane that
-    # concluded failure but died before uploading its JUnit is red in a way a human would call
-    # measured; here it is `unproven`, so the parent stays owing and a person has to settle it.
-    # The trade is deliberate: what the lane concluded is not the same as which stack it blamed,
-    # and holding an upstream pin is a claim about the second. Paying an occasional manual
-    # settlement is cheaper than freezing the wrong project on evidence nobody could read.
-    #
-    # `offlane` counts as measured HERE and not in `stage_prove`, and the difference is the
-    # question being asked. There it is "may this bot name a stack and freeze its pin?", and an
-    # ordinary job's red names nobody. Here it is only "does the held composition still pass?",
-    # and a required job that ran on this commit and concluded failure answers that: no. This is
-    # the live kiss-regression shape — release lane red AND the ordinary `testlab` job red — and
-    # calling it `unproven` would leave the parent owing forever on evidence that exists.
+    # `unreadable` (a lane that died before its JUnit upload) is unproven on purpose: a person
+    # settles it, rather than a pin held on evidence nobody could read. `offlane` counts as measured
+    # here (not in `stage_prove`): a required job that ran on this commit and failed answers "does
+    # the held composition still pass?" with no (release lane red AND ordinary `testlab` job red).
     ctx.summary(f"\nNothing eligible moved, so nothing was released. The held baseline "
                 f"({held}) was proved at `{baseline[:9]}`: "
                 + ("every required case passed." if not problems else
@@ -1058,11 +1017,9 @@ def _verify_baseline(ctx: Ctx, frozen, ref: str) -> tuple:
 def _check_parent(ctx: Ctx, frozen) -> None:
     """A retry answers for ITS parent's composition, or it answers for nothing.
 
-    Execution identity is checked elsewhere; this is identity RELATIVE to the parent. The child
-    reads the parent's own record and refuses if the ground it was sent to prove has moved: a
-    different base, or holds that are no longer in the policy it just read. Reporting a green run
-    against a composition nobody held would be the worst possible outcome — it reads as proof
-    that the held revision is fine.
+    The child reads the parent's own record and refuses if the ground it was sent to prove has
+    moved (a different base, or holds no longer in the policy it just read): a green run against
+    a composition nobody held would read as proof that the held revision is fine.
     """
     if not ctx.retry_of:
         return
@@ -1103,18 +1060,10 @@ def _parent_ref(ctx: Ctx) -> str:
 def _settle_parent(ctx: Ctx, att: Attempt, outcome: str, proof: dict | None = None) -> None:
     """Hand the retry obligation back with its TERMINAL result, and close the parent.
 
-    The claim only says a child took the work. Until this is written the parent still owes a
-    retry — deliberately, because a child cancelled straight after claiming must leave the
-    obligation with somebody. So this runs when the child's own outcome is known and never at
-    claim time, which is the difference between transferring responsibility and dropping it.
-
-    **Identity comes from the child's RECORD, never from this dispatch.** `att.retry_of` names the
-    parent and `att.run_id` names the retry, both written when the child was planned. Reading them
-    from `ctx` instead made settlement depend on inputs only the automatic dispatch carries: an
-    operator running `finish` on that child by hand supplies an attempt id and nothing else, so
-    the child closed, this returned at once, and the parent stayed unresolved and blocked every
-    later release — with no way to reach it, because `recover` on a parent whose child already
-    released refuses on the version it now sees held by a different commit.
+    Runs when the child's own outcome is known, never at claim time: a child cancelled straight
+    after claiming must leave the obligation with somebody. Identity comes from the child's RECORD
+    (`att.retry_of`, `att.run_id`), never from this dispatch, so a hand-run `finish` that supplies
+    only an attempt id still settles the parent.
 
     The hold and its incident are untouched: they are lifted by hand, and a settled hold must not
     keep blocking unrelated releases.
@@ -1168,11 +1117,9 @@ def report_retry_outcome(ctx: Ctx, outcome: str, att: Attempt | None = None) -> 
     if not retry_of:
         return
     run_id = att.run_id if att else ctx.run_id
-    # EVERYTHING here is suppressed, the lookup included. This runs from the `Stop` and
-    # `BaseException` handlers in `main`, so anything raised inside it escapes before the run's
-    # own failure is reported — and `open_attempts()` is a live API call that raises by design on
-    # a corrupt attempt record. A report that cannot be delivered must stay silent, not replace
-    # the diagnosis with its own traceback.
+    # EVERYTHING here is suppressed, the lookup included: this runs from the `Stop` and
+    # `BaseException` handlers in `main`, and `open_attempts()` raises by design on a corrupt
+    # record. A report that cannot be delivered stays silent rather than replace the diagnosis.
     with contextlib.suppress(Exception):        # never turn a report into the run's own failure
         incident = ctx.retry_incident
         if not incident:
@@ -1225,9 +1172,9 @@ def stage_build(ctx: Ctx) -> int:
     if not att.index_snapshot:
         live = _live_index(ctx, att.binary_index)
         if v3:
-            # Kept as keys: the whole history in the issue body grew towards GitHub's 65,536-
-            # character cap. Recovery compares keys; there is no v3 rollback that needs entries.
-            # Keyed per unit, from the full entries: a key no longer names its target.
+            # Kept as keys: whole histories would push the issue body towards GitHub's 65,536-
+            # character cap, and recovery compares keys only. Keyed per unit, from the full entries,
+            # because an entry key does not name its target.
             live = dict(live, stacks={u: [entry_key(e) for e in h]
                                       for u, h in unit_view(live.get("stacks") or {}).items()})
         att.index_snapshot = live
@@ -1266,7 +1213,7 @@ def stage_build(ctx: Ctx) -> int:
             att.published[unit] = entries[unit]
             ctx.save_attempt(number, att)
 
-    # The Pi's build stops the release as before. A PC target's failure is not a stop: it is
+    # A failed Pi build stops the release. A PC target's failure is not a stop: it is
     # noted in the attempt and flagged as a degraded binary, which closes itself once published.
     pi = [u for u in units if split_unit(u)[1] == PI_TARGET]
     for unit in pi:
@@ -1454,7 +1401,7 @@ def composition(e: dict) -> tuple:
 def entry_key(e) -> list:
     """An index-v3 entry as `[filename, sha256, fp, comp]`: `fp` stands for the whole entry and
     `comp` for its composition (each the first 16 hex of a sha256). A key is returned as it is,
-    so a record holding full entries (written before keys) and one holding keys compare alike."""
+    so a record holding full entries and one holding keys compare alike."""
     if isinstance(e, list):
         return e
 
@@ -1477,7 +1424,7 @@ def own_entry(att, stack: str, history) -> tuple:
     is the recorded build run's id AND attempt, and it agrees with the fragment on everything the
     fragment states. An entry of the same build that someone else published (another run, or a
     re-run this bot did not ask for) is not ours. `legacy`: no own entry, but one that matches the
-    fragment carries no `build_run` (published before the publisher wrote it), so whose it is
+    fragment carries no `build_run`, so whose it is
     cannot be told."""
     rec, frag = att.runs.get(f"binary:{stack}"), att.published.get(stack)
     if not isinstance(rec, dict) or not frag:
@@ -1506,7 +1453,7 @@ def published_first(stacks: dict, stack: str, entry: dict) -> bool:
 
 def reconcile_v3(dispatched, ours: dict, live: dict, snapshot: dict) -> tuple:
     """index-v3.json, per stack a publish was started for: (no-op, conflict). There is no restore:
-    the history keeps every other composition, and B1 has no v3 rollback.
+    the history keeps every other composition, and there is no v3 rollback.
 
       no-op     nothing reached the index (live is the snapshot), or our entry is a NEW
                 composition: only a controller with exactly these pins and inputs selects it
@@ -1537,8 +1484,8 @@ def entry_from_fragment(raw, stack: str, candidate_sha: str, target: str = PI_TA
 
     The fragment comes out of the build container, which is the least trusted thing this bot
     reads: it later becomes the expectation a rollback is judged against, so a fragment that is
-    merely well-formed JSON is not enough. It must name THIS stack (present, never defaulted —
-    a missing key used to pass as the stack we hoped for), carry a content-addressed filename
+    merely well-formed JSON is not enough. It must name THIS stack (present, never defaulted),
+    carry a content-addressed filename
     that agrees with its own digest, say it was built from THIS candidate, and for THIS target
     (the publisher binds it to the dispatched one; a fragment of another target is another
     unit's). Anything else is a build whose output this attempt cannot claim.
@@ -1877,13 +1824,9 @@ def _run_problems(ctx: Ctx, att: Attempt, name: str, rec: dict, run: dict,
     * `outcome` is the one thing an attributed regression is expected to produce: this run, or
       the lane job itself, concluded failure because its cases failed.
 
-    All three were once one list, and conflating them disabled the automatic freeze completely:
-    a red lane always put a problem in the list, so no failure could ever name the stack that
-    caused it. `offlane` is separate from `identity` for the mirror-image reason: it must block
-    ATTRIBUTION (freezing an upstream pin for someone else's breakage blames the innocent) while
-    still counting as a measured negative when the question is merely "does this still pass?".
-    Folding it into `identity` made a doubly-red run — lane red AND ordinary job red, the
-    ordinary shape of a broken held baseline — report `unproven` instead of `failed`.
+    `offlane` stays apart from `identity`: it blocks ATTRIBUTION (freezing an upstream pin for
+    someone else's breakage blames the innocent) while still counting as a measured negative when
+    the question is only "does this still pass?".
     """
     identity, offlane, outcome = [], [], []
     if run.get("timed_out"):
@@ -1910,10 +1853,8 @@ def _run_problems(ctx: Ctx, att: Attempt, name: str, rec: dict, run: dict,
         if job is None:
             identity.append(f"{job_name}: did not run")
         elif job.get("head_sha") and job["head_sha"] != att.candidate_sha:
-            # WHICH COMMIT FIRST, before the conclusion is read at all. As a later branch of the
-            # same chain this was unreachable for a red job, so a job that failed on somebody
-            # ELSE's commit was classified by its conclusion and counted as a measurement of
-            # this one. Nothing that ran elsewhere measured anything here, red or green.
+            # WHICH COMMIT FIRST, before the conclusion is read: a job that ran on somebody ELSE's
+            # commit measured nothing here, red or green.
             identity.append(f"{job_name}: ran on another commit")
         elif job.get("conclusion") != "success":
             # The LANE's own red is the expected shape of a regression. Any OTHER required job
@@ -1958,10 +1899,9 @@ def _failure_text(junit: bytes) -> str:
 def _release_case_problems(junit: bytes, required) -> tuple:
     """`(unreadable, red)` — what stopped the measurement, and what the measurement found.
 
-    The release lane must have PASSED every case the candidate requires, by name. Counting was
-    not enough: fourteen cases named anything at all satisfied a count, so a renamed or replaced
-    case stopped proving its stack without stopping the release. The names come from the
-    candidate itself, so a release is judged against the list that commit ships.
+    The release lane must have PASSED every case the candidate requires, by name: a count would let
+    a renamed or replaced case stop proving its stack. The names come from the candidate itself, so
+    a release is judged against the list that commit ships.
 
     Both lists block a release — every caller concatenates them — but they are not the same
     statement. `unreadable` means this bot could not look; `red` means it looked and the lane
@@ -2009,9 +1949,7 @@ def ci_bound(workflow_text: str) -> int:
     itself, so waiting up to it can never hide a red run) plus the margin. A job's ceiling is
     its job-level `timeout-minutes`; a job that states none runs up to GitHub's default, so it
     counts as that default. A workflow with no jobs, or one that cannot be read, gets the
-    default too. The bound used to be a constant below the CI's own: at 40 min the bot judged
-    green, still-running CI "not finished" (green runs took 29-51 min against a 60 min job
-    ceiling)."""
+    default too."""
     ceilings: dict = {}
     job, job_indent, key_indent, in_jobs = None, None, None, False
     for line in (workflow_text or "").splitlines():
@@ -2128,9 +2066,8 @@ def stage_integrate(ctx: Ctx) -> int:
     git("fetch", "-q", "origin", "dev", cwd=lhpc)
     dev_now = ctx.gh.ref(LHPC, "heads/dev")
     if dev_now != att.base_sha and ctx.gh.is_ancestor(LHPC, att.candidate_sha, dev_now):
-        # It already happened and the record did not survive to say so. Believing our own note
-        # over the remote is what made this stage impossible to repair: the cherry-pick applies
-        # nothing, the commit fails with "nothing to commit", and the attempt can never close.
+        # It already happened and the record did not survive to say so: the remote decides, since a
+        # re-applied cherry-pick commits nothing and the attempt could never close.
         att.state = "integrated" if att.state == "released" else att.state
         att.integration = "fast-forward"
         att.notes.append("dev already contains the release")
@@ -2161,9 +2098,8 @@ def stage_integrate(ctx: Ctx) -> int:
         # A real conflict is a judgement call. Give the reviewer the release patch itself, with
         # the conflict visible on GitHub — never a resolved-looking branch, never conflict
         # markers, never an empty PR.
-        # `cherry-pick -n` keeps no sequencer state, so `--abort` has nothing to abort and the
-        # conflicted index stayed: the checkout below then refused and this path never opened its
-        # PR. The scratch clone is discarded to the integration branch's start instead.
+        # `cherry-pick -n` keeps no sequencer state (`--abort` has nothing to abort), so the scratch
+        # clone is reset hard and the branch restarts at the candidate.
         git("reset", "-q", "--hard", cwd=lhpc)
         git("checkout", "-q", "-B", branch, att.candidate_sha, cwd=lhpc)
         git("push", "-q", "-f", "origin", f"HEAD:refs/heads/{branch}", cwd=lhpc)
@@ -2229,17 +2165,10 @@ def _merge_but_for_the_scalar(repo: Path, path: str, candidate: str, set_version
     `base` is the attempt's base: the candidate is two commits over it, so `<candidate>^` (the
     default, for a one-commit candidate) is no longer the merge base.
 
-    The version line is the ONE thing the two sides are always expected to disagree about, and it
-    has a known answer — decided by the caller, and passed in as `version`. So the scalar is set
-    to that answer on all three sides before merging, which makes it identical everywhere and
-    removes it from the merge; git then decides the rest, which is the part neither side may lose.
-
-    The answer is NOT "dev keeps its own", as this said while that was the rule. It is whichever
-    version is genuinely newer, which is only `dev`'s when `dev` has opened a later cycle.
-
-    Rewriting the file from one side, as this used to do, is not a merge in either direction: it
-    dropped whatever the OTHER side had changed there while producing a branch that looked
-    cleanly resolved.
+    The version line is the ONE thing the two sides always disagree about, and the caller decides
+    it (`version`: whichever version is genuinely newer). The scalar is set to that answer on all
+    three sides before merging, so it leaves the merge and git decides the rest, which neither side
+    may lose.
     """
     try:
         sides = [set_version(git("show", f"{ref}:{path}", cwd=repo), version)
@@ -2276,27 +2205,13 @@ def _resolve_version_conflicts(repo: Path, version: str, candidate: str, base: s
     resolved = []
     dev_version = cl.current_version(git("show", "origin/dev:pyproject.toml", cwd=repo))
 
-    # Which scalar `dev` should end up with is decided by comparing it with the version being
-    # RELEASED, not with the base.
-    #
-    #   dev NEWER than the release -> somebody deliberately opened a cycle of their own (0.4.0).
-    #                                 That is a real decision and this bot does not overwrite it.
-    #   otherwise                  -> `dev`'s scalar is simply an older one. Keeping it leaves
-    #                                 `dev` claiming a version older than the release it just
-    #                                 absorbed, and the controller's own gate — the newest
-    #                                 changelog section must equal the version scalar — then
-    #                                 rejects the correctly ordered changelog.
-    #
-    # Comparing against the BASE instead looked equivalent and is not: `dev` differs from the base
-    # whenever the PREVIOUS merge-back PR is still unmerged, which is the ordinary state, since
-    # this bot opens a PR for a person to merge. `dev` 0.3.14 with base 0.3.15 releasing 0.3.16
-    # would then have been read as "dev opened its own cycle" and left at 0.3.14 under a 0.3.16
-    # section — the very inconsistency this resolution exists to prevent.
-    # `version_order`, not `version_tuple`: a scalar on `dev` is written by a person and may carry
-    # a pre-release marker. `0.4.0rc1` IS a newer cycle and must be kept; ordering it by the
-    # numbers in front says so, where a strict triple parse would raise. And that raise mattered:
-    # this runs AFTER the commit point, so an exception here leaves a release standing with no
-    # integration branch and an attempt owing one.
+    # dev's scalar is compared with the version being RELEASED, not the base (dev differs from the
+    # base whenever the previous merge-back PR is unmerged, the ordinary state). dev NEWER = a cycle
+    # a person opened (0.4.0): kept. Otherwise it is older and takes the release's: the controller
+    # gates that the newest changelog section equals the version scalar.
+    # `version_order`, not `version_tuple`: a person's scalar may carry a pre-release marker
+    # (`0.4.0rc1` IS a newer cycle), and a raise here, after the commit point, would leave a release
+    # standing with no integration branch.
     try:
         keep = cl.version_order(dev_version) > cl.version_order(version)
     except ValueError:
@@ -2326,13 +2241,9 @@ def _resolve_version_conflicts(repo: Path, version: str, candidate: str, base: s
         merged = cl.merge_back(dev_log, section, version)
         (repo / "CHANGELOG.md").write_text(merged)
         git("add", "CHANGELOG.md", cwd=repo, check=False)
-        # Say what HAPPENED, not what was attempted. `merge_back` is idempotent: if `dev` already
-        # carries a section for this version it keeps its own and inserts nothing. Reporting an
-        # insertion anyway told a pull request's reviewer that the released notes had been placed
-        # when dev's — possibly different — text was kept and the cherry-picked one discarded.
-        # Compared on the STRIPPED text: `merge_back` normalises the trailing newline, and the
-        # caller's `dev_log` has usually already lost it, so a raw `!=` would call every no-op an
-        # insertion — the same trap in miniature.
+        # Say what HAPPENED: `merge_back` is idempotent and keeps dev's own section for this version
+        # when it has one. Compared on the STRIPPED text: `merge_back` normalises the trailing
+        # newline, and the caller's `dev_log` has usually lost it.
         resolved.append(f"CHANGELOG.md: {version} inserted in version order"
                         if merged.strip() != dev_log.strip() else
                         f"CHANGELOG.md: unchanged — `dev` already has a {version} section, and "
@@ -2428,10 +2339,6 @@ def stage_image(ctx: Ctx) -> int:
     return 0
 
 
-# The evidence a published image must carry beside each of its variants.
-# Everything the image publisher writes for a bot-made release — its `assemble` step is the
-# source of truth, and it refuses to publish without any of these. The list was a hand-kept
-# subset, so a build whose signature or package report never landed read as a published image.
 # The image variants the images builder makes for a bot release, each with the name its image
 # file carries (images `config/<variant>.env` IMAGE_NAME).
 IMAGE_STEMS = {"lite": "pi-headless", "desktop": "pi-desktop", "pc-headless": "pc-headless"}
@@ -2445,7 +2352,8 @@ def image_file(variant: str, version: str) -> str:
 
 def image_evidence(variants, version: str) -> tuple:
     """Every asset of release `version` that carries `variants`: each image with its evidence,
-    the desktop slimming report, and the release-wide files. Nothing else belongs there."""
+    the desktop slimming report, and the release-wide files; nothing else belongs there. The images
+    publisher's `assemble` step writes all of them and refuses to publish without any."""
     return (*(image_file(v, version) for v in variants),
             *(image_file(v, version) + ".sha256" for v in variants),
             *(f"provenance-{v}.json" for v in variants),
@@ -2601,14 +2509,9 @@ def stage_finalize(ctx: Ctx) -> int:
     _thaw_proved(ctx, att)
     report_retry_outcome(ctx, f"released {att.version} with the hold in place — the held stack "
                               f"and every other required case passed", att)
-    # A retry that RELEASED has discharged its obligation too. Same settlement as the
-    # frozen-only path, in the other place a child can terminate.
-    #
-    # BEFORE the child's issue is closed, deliberately. Attempt lookup searches OPEN issues, so a
-    # crash between the two writes used to leave the parent unresolved and the child unreachable —
-    # re-running this stage answered "no attempt to finalize" while the parent blocked every later
-    # release. In this order an interruption leaves the child open, which is exactly what a repeat
-    # run needs to find; settling twice is harmless, because the second call finds no open parent.
+    # A retry that RELEASED has discharged its obligation too (as on the frozen-only path). Settled
+    # BEFORE the child's issue is closed: attempt lookup searches OPEN issues, so an interruption
+    # leaves the child open for a repeat run to find; settling twice is harmless.
     _settle_parent(ctx, att, f"released {att.version} with the hold in place")
     ctx.bot_gh.update_issue(BOT, number, state="closed")
     ctx.summary(f"attempt {att.run_id} complete: released {att.version}, "
@@ -2659,8 +2562,8 @@ def _withdraw_unproven(ctx: Ctx, number: int, att: Attempt, live: dict) -> dict:
     """An attempt that is NOT proven (`prove_verdict`) takes its own live index-v3 entries out
     (rollback-binary `withdraw-v3`, recorded as `rollback`), and the index is read back. Returns
     the index as it now is. A proven attempt keeps its binaries; installed copies stay either
-    way. An own entry published before `build_run` existed cannot be told from a foreign one,
-    so it stops recovery for a person to decide."""
+    way. An own entry without `build_run` cannot be told from a foreign one, so it stops recovery
+    for a person to decide."""
     if not att.dispatched or not prove_verdict(ctx, att, number, settled=True)[0]:
         return live
     owned = {s: own_entry(att, s, live.get(s)) for s in att.dispatched}
@@ -2732,18 +2635,9 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
     decision = recovery_decision(att, main_now, tag_sha, released_here)
 
     if decision == "released":
-        # The REMOTE has just said this attempt's release exists, so the record is behind the
-        # world and it is the record that must move. Normalising only from `mutated` left the one
-        # shape that needs it most stuck: a candidate needing NO binary publish stays `prepared`
-        # through its whole proof, so an accepted atomic push whose journal write was lost kept a
-        # `prepared` record. `past_commit_point` was then false, `owes` empty, and recovery said
-        # "nothing owed" about a release that had really happened — while the attempt stayed open
-        # and blocked every later one, and the finish guards (rightly) refused it. Repeating
-        # recover or finish could not resolve it.
-        #
-        # `OPEN_STATES` matters as much as the negation: it promotes a live pre-commit record and
-        # never a terminal one. A `restored` attempt is not past the commit point either, and
-        # nothing may promote it to released on a ref coincidence.
+        # The REMOTE has just said this attempt's release exists, so the record moves: a live
+        # pre-commit record (`OPEN_STATES`, e.g. `prepared` when no binary was published) becomes
+        # `released`; a terminal one such as `restored` never does on a ref coincidence.
         if att.state in OPEN_STATES and not att.past_commit_point:
             att.state = "released"
         att.notes.append("recovery found this attempt's controller release already published — "
@@ -2878,10 +2772,8 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
     # was written and a retry that is owed, and a job lost midway must leave that readable.
     _auto_freeze(ctx, number, att)      # mutates `att`: the hold, the incident, the claim
     if att.unresolved:
-        # A hold was written and its retry has not been claimed. Closing here lost the obligation
-        # outright: `open_attempts` reads OPEN issues, so recovering it afterwards answered "no
-        # attempt to recover" while the policy still carried the hold. It stays open until a
-        # child claims it or somebody settles it by hand.
+        # A hold was written and its retry is not claimed: the issue stays open (`open_attempts`
+        # reads OPEN issues) until a child claims it or somebody settles it by hand.
         ctx.summary("\nThis attempt stays OPEN: a hold was written and its retry is still owed.")
         return 0
     ctx.bot_gh.update_issue(BOT, number, state="closed")
@@ -2977,10 +2869,8 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
             # never to overwrite: the other edit may be a hold of their own.
             git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=bot)
         else:
-            # The hold is ALREADY there — `freeze_edit` changed nothing because a previous run of
-            # this same recovery wrote it and then died. Committing would fail with "nothing to
-            # commit" and be reported as "the hold was NOT written", which is the opposite of the
-            # truth and the reason a resume could never finish.
+            # The hold is ALREADY there: a previous run of this recovery wrote it and then died
+            # (`freeze_edit` changed nothing), so committing would fail with "nothing to commit".
             print(f"the hold on {', '.join(sorted(keys))} is already in policy.toml; resuming")
     except (RuntimeError, ValueError) as exc:
         ctx.bot_gh.update_issue(BOT, incident, body=body + "\n\n**The hold was NOT written**: "
@@ -2998,10 +2888,9 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
                             "owed; re-run `recover` for this attempt if none is linked below.")
     ctx.summary(f"\nHeld {', '.join(att.regression)} and recorded incident #{incident}.")
 
-    # A parent cannot tell a dispatch that was never sent from one whose reply was lost, and a
-    # sentinel written before the POST made every resume believe a child existed — leaving a real
-    # hold, no child, and nothing owed by anybody. So the CHILD claims the work on the incident
-    # before it mutates anything, and the parent asks the incident rather than its own note.
+    # A parent cannot tell a dispatch never sent from one whose reply was lost, so the CHILD
+    # claims the work on the incident before it mutates anything, and the parent asks the
+    # incident rather than its own note.
     claim = af.claimed_by(ctx.bot_gh.comments(BOT, incident))
     if claim:
         att.retry_run = claim
@@ -3011,11 +2900,8 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
     child = ctx.bot_gh.dispatch(BOT, RELEASE_WORKFLOW, "main",
                                 {"mode": "full", "retry_of": att.run_id,
                                  "retry_incident": str(incident),
-                                 # From the RECORD, not the environment. An ordinary `recover`
-                                 # dispatch supplies no `lhpc_ref`, so reading the environment
-                                 # here turned a recorded rehearsal into an ordinary child that
-                                 # was allowed to publish — the record-based locks stopped at
-                                 # this boundary. A rehearsal's child is a rehearsal.
+                                 # From the RECORD, not the environment: an ordinary `recover`
+                                 # supplies no `lhpc_ref`. A rehearsal's child is a rehearsal.
                                  "lhpc_ref": "" if att.base_ref == "main" else att.base_ref})
     att.notes.append(f"retry dispatched: run {child}, awaiting its claim")
     ctx.save_attempt(number, att)
@@ -3071,7 +2957,7 @@ HEARTBEAT_DAYS = 28
 
 
 def stage_heartbeat(ctx: Ctx, now: float | None = None) -> int:
-    """The maintainer's Q2: when the newest commit on this repository's `main` is older than
+    """When the newest commit on this repository's `main` is older than
     HEARTBEAT_DAYS, push one empty commit to it, so the weekly schedule stays on. Every other
     landing on `main` resets GitHub's counter too, and then this pushes nothing. A `main` that
     moved meanwhile refuses the plain push; the next week tries again."""

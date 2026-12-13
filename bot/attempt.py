@@ -38,9 +38,8 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 # What each state's record must carry for a recovery to be possible from it alone.
 REQUIRED = {
     "prepared": ("run_id", "version", "base_sha", "candidate_sha", "branch"),
-    # `dispatched` too: "mutated" MEANS a publish was started, so a record in that state with an
-    # empty list describes a thing that cannot have happened. Without it such a record validated
-    # and then recovered as "clean" — a publish that was started, recovered as if it never was.
+    # `dispatched` too: "mutated" means a publish was started; without the list such a record
+    # would recover as "clean", as if nothing was published.
     "mutated": ("run_id", "version", "base_sha", "candidate_sha", "branch", "index_snapshot",
                 "dispatched"),
     "released": ("run_id", "version", "base_sha", "candidate_sha"),
@@ -83,17 +82,14 @@ class Attempt:
     incident: int = 0           # the auto-freeze issue that carries the hold
     retry_run: str = ""         # the ONE child this attempt dispatched, claimed before sending
     retry_of: str = ""          # the parent run id, when this run IS the one retry
-    # The controller ref this attempt was PLANNED from. "main" for every real release. Recorded
-    # here, not re-read from the environment, because a later recovery or finish runs with its
-    # own dispatch inputs: an attempt that was a rehearsal must stay one no matter who re-enters
-    # it. It is also not derived from comparing SHAs — a rehearsal branch may point at exactly
-    # the same commit as `main`, and that is still a rehearsal.
+    # The controller ref this attempt was planned from ("main" for every real release). Recorded,
+    # not re-read from the environment nor derived from SHAs: a rehearsal stays one whoever
+    # re-enters it, even when its branch points at main's commit.
     base_ref: str = "main"
     notes: list = field(default_factory=list)
-    # The outcome a stopped recovery last reported for this attempt: its note without the url of
-    # the run that failed. A blocked attempt is re-recovered by every scheduled run; the same
-    # outcome is reported once, a changed one again. A record written before this field reads as
-    # "never reported".
+    # The outcome a stopped recovery last reported (its note without the failed run's url). Every
+    # scheduled run re-recovers a blocked attempt; only a changed outcome is reported again. Empty
+    # = never reported.
     last_report: str = ""
     # The moved findings as the plan saw them (key, current, candidate, …): the Inputs table of a
     # report written after the plan, when the stage that stops no longer has the findings.
@@ -102,7 +98,7 @@ class Attempt:
     # "" none; "dispatching:<run id>" claimed by that run, before sending; else the finish run id.
     finish_run: str = ""
     # The binaries index this attempt's builds publish into, as the candidate's manifest names
-    # it. A record written before index-v3.json existed has none: it published into index.json.
+    # it. A record without one published into index.json.
     binary_index: str = "index.json"
     # The image variants this attempt's gates withheld; the image stage leaves them out.
     withheld: list = field(default_factory=list)
@@ -114,13 +110,9 @@ class Attempt:
 
     @property
     def unresolved(self) -> bool:
-        # A restored attempt that wrote a HOLD still owes the retry that hold was written for.
-        # Without this an interrupted freeze read as settled: the policy carried the hold, the
-        # incident said a retry was owed, and nothing was owed by anybody.
-        #
-        # `incident`, not only `frozen`: the incident is opened BEFORE the policy is pushed, so a
-        # run lost in between wrote an issue asserting a retry is owed while `frozen` was still
-        # empty. Keying only on `frozen` called that settled and closed it.
+        # A restored attempt that wrote a hold still owes that hold's retry. `incident` too, not only
+        # `frozen`: the incident is opened before the policy is pushed, so a run lost in between
+        # leaves an owed retry while `frozen` is still empty.
         return (self.state in OPEN_STATES
                 or bool((self.frozen or self.incident) and not self.retry_run))
 
@@ -202,12 +194,10 @@ class Attempt:
 
 
 def record_of_labelled_issue(number: int, body: str) -> Attempt:
-    """The record an issue carrying the attempt label MUST have.
+    """The record an issue carrying the attempt label must have.
 
-    The label is itself the assertion that a record was written. An issue that carries it and no
-    readable record used to be dropped as "no record here", which defeats the distinction the
-    whole design rests on: nothing was written is not the same as something was written and
-    cannot be read. Dropped, it blocked nothing and could be addressed by neither repair mode.
+    The label asserts that a record was written, so a missing one raises `Unreadable` (it
+    blocks) instead of reading as "nothing was written".
     """
     att = Attempt.from_body(body)
     if att is None:

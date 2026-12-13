@@ -1,14 +1,11 @@
-"""A release that was really pushed but never recorded — the R8-A1 boundary.
+"""A release that was pushed but never recorded.
 
-The commit point is two writes to two different systems: an atomic push to GitHub, then a
-journal write to the attempt issue. Between them the job can die. Every case here is about a
-record that is BEHIND THE WORLD, and the rule that follows from that: when the remote refs say
-this attempt's release exists, the refs are right and the record is what must move.
+The commit point is two writes: an atomic push to GitHub, then a journal write to the attempt
+issue; the job can die between them. When the remote refs say this attempt's release exists,
+the refs are right and the record is what must move.
 
-The push here is a real `git push --atomic` into a real bare repository, and the refs are read
-back out of it with `git`, because the defect this file exists for is precisely a disagreement
-between what the remote holds and what the journal says. Faking the push would assume away the
-thing under test.
+The push is a real `git push --atomic` into a real bare repository and the refs are read back
+with `git`: the case under test is a disagreement between the remote and the journal.
 """
 from __future__ import annotations
 
@@ -35,11 +32,8 @@ CHANGELOG = """# Changelog
 class _Interrupted(RuntimeError):
     """The injected journal-write failure, and ONLY that.
 
-    A distinct type on purpose: `cli.git` also raises `RuntimeError`, so catching the bare class
-    let a real git failure stand in for the interruption. That is exactly how the first version
-    of this file passed locally and failed on CI — the clone had no git identity there, `git tag`
-    died, and the test reported "the atomic push was accepted" as the mismatch instead of saying
-    git had never got that far.
+    A distinct type because `cli.git` also raises `RuntimeError`: catching the bare class would
+    let a real git failure (no git identity on CI, say) pass for the interruption.
     """
 
 
@@ -123,9 +117,8 @@ class _Ctx:
     def stored(self) -> Attempt:
         """The record as a LATER RUN would find it — parsed back out of the issue body.
 
-        This matters and is not ceremony: `stage_release` sets `state` on its in-memory object
-        before it writes, so reusing that object would carry a `released` that was never
-        persisted anywhere, and the test would assert against a world the next run cannot see.
+        `stage_release` sets `state` on its in-memory object before it writes, so reusing that
+        object would assert against a state the next run cannot see.
         """
         return record_of_labelled_issue(7, self.body)
 
@@ -188,14 +181,10 @@ def _interrupted_release(tmp_path, **over):
 
 
 def test_a_no_binary_release_that_lost_its_checkpoint_is_recovered_as_released(tmp_path):
-    """R8-A1. A candidate needing no binary publish stays `prepared` through its whole proof,
-    so this is the ordinary shape of a source-only release — an OpenHop pin move, say.
-
-    Recovery normalised only from `mutated`. A `prepared` record was written back unchanged, and
-    because `owes` is empty before the commit point it reported that nothing was outstanding —
-    about a release that had genuinely happened. The attempt then stayed open and blocked every
-    later release, while the finish guards correctly refused it for not being past the commit
-    point. Neither recover nor finish could resolve it, ever.
+    """A candidate needing no binary publish stays `prepared` through its whole proof (a
+    source-only release, an OpenHop pin move, say). With the push done and the journal write
+    lost, recovery records it as released; left `prepared`, it would block every later release
+    while `owes` is empty and the finish guards refuse it.
     """
     remote, att, _ = _interrupted_release(tmp_path)
 
@@ -217,12 +206,8 @@ def test_a_no_binary_release_that_lost_its_checkpoint_is_recovered_as_released(t
 
 
 def test_after_that_recovery_the_ordinary_finish_completes_the_owed_work(tmp_path):
-    """The consequence that makes it a P1 rather than a cosmetic state bug: before the fix the
-    guards added in round 7 refused this attempt for ever, so the work it owed could never be
-    done and the attempt could never stop blocking.
-
-    This runs the real integration stage afterwards, against the real remote, and requires it to
-    actually fast-forward `dev` — not merely to get past the guard.
+    """After that recovery, the real integration stage completes the owed work: it must
+    actually fast-forward `dev` on the real remote, not merely get past the guard.
     """
     remote, att, _ = _interrupted_release(tmp_path)
     recovered = _Ctx(remote, att)
@@ -254,7 +239,7 @@ def test_a_genuinely_unreleased_attempt_is_still_refused(tmp_path):
 
 
 def test_a_binary_publish_attempt_with_the_same_interruption_still_recovers(tmp_path):
-    """The control that the fix did not narrow the case that already worked, and that nothing
+    """The same interruption on an attempt that published binaries still recovers, and nothing
     is rolled back beneath a release that stands."""
     remote, att, _ = _interrupted_release(
         tmp_path, state="mutated", index_snapshot={"stacks": {}},
@@ -278,8 +263,8 @@ def test_recovery_on_an_advanced_record_regresses_nothing(tmp_path):
 
     ctx = _Ctx(remote, att)
     assert cli.stage_recover(ctx, "100") == 0
-    # REPEATED, as the audit asks: recovery is re-runnable by an operator who is not sure it
-    # took, so running it twice must be indistinguishable from running it once.
+    # Recovery is re-runnable by an operator who is not sure it took: running it twice must be
+    # indistinguishable from running it once.
     again = _Ctx(remote, ctx.stored())
     assert cli.stage_recover(again, "100") == 0
     att = again.stored()
@@ -339,14 +324,11 @@ def test_a_version_held_by_another_candidate_is_still_a_conflict(tmp_path):
 def test_a_reopened_restored_attempt_is_never_promoted_to_released(tmp_path):
     """`restored` is not past the commit point either, so a negation alone would promote it.
 
-    This is reached on the bot's OWN path, not only by an operator reopening an issue. When a
-    recovery writes a hold, `stage_recover` sets `restored` and then deliberately leaves the issue
-    OPEN while the retry is unclaimed, because that issue is the durable record of the obligation
-    — so `open_attempts` returns it and a later `recover` finds it. The consequence of promoting
-    it is the worst available: a rolled-back attempt recorded as a standing release, after which
-    `finish` integrates and cuts an image for a candidate whose binaries are no longer in the
-    index. The ref coincidence below is all it would take — somebody else releasing this same
-    commit is enough for `recovery_decision` to answer `released`.
+    The bot reaches this on its own path: a recovery that writes a hold sets `restored` and leaves
+    the issue OPEN while the retry is unclaimed, so a later `recover` finds it. Promoting it would
+    record a rolled-back attempt as a standing release, and `finish` would integrate a candidate
+    whose binaries are no longer in the index. Somebody else releasing the same commit is enough
+    for `recovery_decision` to answer `released`.
     """
     remote = _Remote(tmp_path)
     subprocess.run(["git", "-C", str(remote.work), "push", "-q", "origin",
@@ -361,14 +343,10 @@ def test_a_reopened_restored_attempt_is_never_promoted_to_released(tmp_path):
 
 
 def test_the_recovered_attempt_can_be_driven_out_of_the_blocking_set(tmp_path):
-    """The audit's row 1 in full: ordinary finish must not only complete, it must **unblock the
-    next plan**. That is the whole cost of R8-A1 — the deadlock was not that one attempt looked
-    wrong, it was that no later release could start while it sat there.
+    """Ordinary finish must not only complete, it must unblock the next plan.
 
-    `blocking_attempts` keys on `unresolved`, which is true for every OPEN state. So the attempt
-    leaves the blocking set only by reaching `complete`, and before the fix it could not reach any
-    state at all: `finish` refused it for not being past the commit point and `recover` wrote
-    `prepared` back unchanged, for ever.
+    `blocking_attempts` keys on `unresolved`, which is true for every OPEN state, so the attempt
+    leaves the blocking set only by reaching `complete`.
     """
     remote, att, _ = _interrupted_release(tmp_path)
 

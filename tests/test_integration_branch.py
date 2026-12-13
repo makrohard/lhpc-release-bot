@@ -166,8 +166,7 @@ def repo_dev_also_changed(tmp_path):
 
 
 def test_devs_own_changes_survive_the_version_resolution(repo_dev_also_changed):
-    """Reproduced by the auditor against real git: dev's dependency and its extra version-module
-    line were both discarded, and the pull request said everything else was unchanged."""
+    """Dev's own dependency and its extra version-module line survive the version resolution."""
     r, candidate = repo_dev_also_changed
     _resolve_version_conflicts(r, "0.3.7", candidate)
     text = (r / "pyproject.toml").read_text()
@@ -217,12 +216,12 @@ def test_a_real_collision_is_left_for_a_person(tmp_path):
     assert "pyproject.toml" in unmerged, "a genuine collision was resolved away"
 
 
-# ------------------------------------- R7-3: the ordinary case, where `dev` has NOT moved at all
+# ------------------------------------- the ordinary case, where `dev` has NOT moved at all
 
 
 @pytest.fixture
 def repo_dev_not_moved(tmp_path):
-    """The real timeline that produced PR #4, and the one no fixture had.
+    """`dev` that has not moved since the last release, the timeline no other fixture has.
 
     main: 0.3.14 -> the released patch 0.3.15
     dev:  0.3.14, unchanged — nobody has opened a new cycle since the last release
@@ -262,12 +261,9 @@ def repo_dev_not_moved(tmp_path):
 
 
 def test_a_stale_dev_gets_the_released_version_and_an_ordered_changelog(repo_dev_not_moved):
-    """R7-3 end to end, on the timeline that shipped the defect.
-
-    `dev` never opened a cycle, so keeping "dev's own scalar" kept the OLD one: the PR carried
-    `0.3.14` scalars with a `0.3.15` section, out of order, and the controller's own consistency
-    gate — newest changelog section must equal the version scalar — accepted that and would have
-    rejected an ordering-only fix. Both halves have to move together.
+    """A stale `dev`, end to end: the released version scalars and the ordered section move
+    together; the controller's own consistency gate (newest changelog section equals the version
+    scalar) would reject an ordering-only fix.
     """
     from bot import cli
     r, candidate = repo_dev_not_moved
@@ -382,9 +378,8 @@ def _dev_at(r, candidate, scalar):
 
 def test_a_prerelease_scalar_on_dev_is_a_newer_cycle_and_is_kept(repo_dev_not_moved):
     """`_resolve_version_conflicts` runs AFTER the release is pushed, so a `dev` version it cannot
-    parse used to raise `ValueError` out of `version_tuple` and leave the release standing with no
-    integration branch at all. The first fix caught the exception and advanced — which does not
-    raise, but silently downgrades a cycle somebody deliberately opened.
+    parse must not raise (the release would stand with no integration branch), and a
+    pre-release must not be advanced over: that silently downgrades a cycle somebody opened.
 
     `0.4.0rc1` IS newer than `0.3.15`. Ordering by the numbers in front says so, and dev keeps it.
     """
@@ -416,10 +411,8 @@ def test_a_scalar_with_no_version_in_it_advances_and_says_what_it_replaced(repo_
 
 def test_the_resolution_note_says_nothing_was_inserted_when_nothing_was(repo_dev_not_moved):
     """`merge_back` is idempotent: if `dev` already carries a section for the released version it
-    keeps ITS text and inserts nothing. The note said "inserted in version order" regardless, and
-    `stage_integrate` prints these lines verbatim into the pull-request body — so a reviewer was
-    told the released notes had been placed when dev's, possibly different, text was kept and the
-    cherry-picked one discarded. A resolution note has to report what happened."""
+    keeps ITS text and inserts nothing. `stage_integrate` prints the resolution note verbatim into
+    the pull-request body, so the note reports what happened, not "inserted in version order"."""
     from bot import cli
     r, candidate = repo_dev_not_moved
     git("checkout", "-qf", "dev", cwd=r)

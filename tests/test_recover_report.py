@@ -298,7 +298,7 @@ def _reports(monkeypatch, tmp_path, ctx, runs, change=lambda ctx, i: None):
 
 @pytest.mark.parametrize("site", ["withdraw-fail", "rollback-fail"])
 def test_the_same_failure_in_a_new_rollback_run_is_reported_once(monkeypatch, tmp_path, site):
-    """N1: the note names the rollback run that failed, and each recovery dispatches a new one.
+    """The note names the rollback run that failed, and each recovery dispatches a new one.
     Its url is not the outcome: three recoveries failing alike are one report and one note."""
     ctx = _fresh(site)
     reported = _reports(monkeypatch, tmp_path, ctx, 3)

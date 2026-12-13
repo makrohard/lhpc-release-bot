@@ -28,8 +28,8 @@ TERMINAL = ("completed",)
 # GitHub's own words for a job whose runner went away. Nothing else counts as runner loss.
 RUNNER_LOST = ("The runner has received a shutdown signal", "lost communication with the server",
                "was not acquired by Runner")
-# The waits before each re-run of a job that failed only on an external transfer (decision c1:
-# at once, then growing), and the cap on re-runs of any kind in one wait.
+# The waits before each re-run of a job that failed only on an external transfer (at once,
+# then growing), and the cap on re-runs of any kind in one wait.
 EXTERNAL_WAITS = (0, 60, 120, 300, 600)
 MAX_RERUNS = 5
 
@@ -423,8 +423,7 @@ class GitHub:
         when it predates every job of the previous attempt that failed: a job the lost ones
         waited for. A lost job's own last-moment upload comes after that job started, and is
         refused. So is an artifact a parallel successful job uploaded after a failed job
-        started; it reads as absent, the evidence is unproven, as it is today without a
-        re-run."""
+        started; it reads as absent and the evidence stays unproven, as without a re-run."""
         start = self._attempt_started(repo, run_id, attempt)
         end = self._attempt_started(repo, run_id, attempt + 1) or "\uffff"
         if not start:
@@ -582,8 +581,8 @@ class GitHub:
         return self.request("PATCH", f"/repos/{repo}/issues/{number}", fields)
 
     def comments(self, repo: str, number: int) -> list:
-        """Every comment on one issue. Used to ask whether a retry has been claimed — the
-        incident is the shared record, and the only place a parent and its child can both see."""
+        """Every comment on one issue: where a retry's claim is read. The incident is the shared
+        record, the only place a parent and its child can both see."""
         return list(self.get(f"/repos/{repo}/issues/{number}/comments?per_page=100") or [])
 
     def comment(self, repo: str, number: int, body: str) -> dict:
@@ -616,8 +615,7 @@ class GitHub:
         """Open the pull request, or return the one that is already open for this head.
 
         A stage that opened a PR and then failed to write its record must be able to run again:
-        GitHub answers 422 for a duplicate head, and treating that as an error made the repair
-        impossible forever. The existing PR is the outcome this wanted.
+        GitHub answers 422 for a duplicate head, and the existing PR is the outcome this wanted.
         """
         try:
             return self.request("POST", f"/repos/{repo}/pulls",

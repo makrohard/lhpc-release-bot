@@ -334,7 +334,7 @@ def set_meshtastic_web(manifest_text: str, old: str, new: str, sha256: str) -> s
             web_fetch_component(text) == "meshtastic-web":
         # The client as its own component: its marker is static and records nothing, so the fetch
         # step IS the whole pin. Where the fetch is meshtasticd's step, its recorded input moves
-        # with it, and a manifest that records none predates the recorded inputs (Unreadable).
+        # with it; a manifest that records none there is Unreadable.
         return text
     return set_build_input(text, "meshtastic-web", old, new)
 

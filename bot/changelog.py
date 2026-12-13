@@ -86,14 +86,10 @@ def version_order(text: str) -> tuple:
     """`version_tuple`, but tolerant of a suffix: `"0.4.0rc1"` -> `(0, 4, 0)`.
 
     Changelog HEADINGS stay strict triples and are read with `version_tuple`. A version SCALAR on
-    `dev` is written by a person and may carry a pre-release marker, and the only question ever
-    asked of it is whether `dev` has opened a later cycle than the release being merged back.
-    The numbers in front answer that; treating `0.4.0rc1` as unorderable and advancing past it
-    would silently downgrade somebody's declared cycle. The optional leading `v` is there for the
-    same reason and not for tidiness: PEP 440 permits `v0.4.0` and is case-insensitive about it, and
-    one character was the whole difference between the case this handles and the downgrade it
-    exists to prevent — twice over, since the first version of this accepted only the lower-case
-    one. An epoch (`1!0.4.0`) is still not handled; LHPC has never used one.
+    `dev` is written by a person and may carry a pre-release marker or PEP 440's optional `v` (in
+    either case). The only question asked of it is whether `dev` has opened a later cycle than the
+    release being merged back; treating it as unorderable would silently downgrade that cycle. An
+    epoch (`1!0.4.0`) is not handled; LHPC uses none.
     """
     m = NUMERIC_HEAD.match(text.strip())
     if not m:
@@ -109,27 +105,17 @@ def merge_back(dev_changelog: str, patch_section: str, patch_version: str) -> st
     collide on the changelog heading and on the two version scalars. Everything else is a real
     conflict and belongs in a pull request.
 
-    It used to insert after the FIRST heading, on the assumption that `dev`'s first section is
-    always a newer unreleased cycle. That is true when `dev` has started `0.4.0`; it is false in
-    the ordinary case where `dev` has simply not moved since the last release, and its first
-    section is the OLD released one. Then a `0.3.15` patch landed *under* `0.3.14` and the file
-    was out of order — which is what the live PR did, and which no test caught because every
-    fixture gave `dev` a newer section to sit beneath.
-
-    Version order says the right thing in both cases without needing to know which one it is: a
-    genuinely newer `0.4.0` still sorts above the patch, and a stale `0.3.14` sorts below it.
+    Version order, not "after the first heading": `dev`'s first section may be a newer cycle
+    (`0.4.0` sorts above the patch) or still the last released one (`0.3.14` sorts below it).
     """
     section = f"## {patch_version}\n\n{patch_section.strip()}\n\n"
     headings = list(HEADING.finditer(dev_changelog))
     if not headings:
         raise ValueError("dev changelog has no release heading to insert after")
     mine = version_tuple(patch_version)
-    # Idempotence is decided by the same parse that does the insertion, not by a substring
-    # search for `## <version>\n`: `HEADING` tolerates trailing whitespace, so a heading written
-    # `## 0.3.15 ` defeated the search and the section was inserted a second time. Note that this
-    # FALLS THROUGH to the newline guard below rather than returning here — an early return would
-    # hand back the caller's stripped text and reinstate the missing-newline defect on the one
-    # path where nothing else changes, which is the path hardest to notice.
+    # Idempotence comes from the same parse as the insertion, not from a substring search
+    # (`HEADING` tolerates a trailing space: `## 0.3.15 `). No early return: the newline guard
+    # below runs on this path too.
     if any(version_tuple(h.group(1)) == mine for h in headings):
         out = dev_changelog
     else:
@@ -140,10 +126,8 @@ def merge_back(dev_changelog: str, patch_section: str, patch_version: str) -> st
         else:
             # Older than everything already there — the end of the file is where it belongs.
             out = dev_changelog.rstrip() + "\n\n" + section.rstrip() + "\n"
-    # The caller reads `dev` through a helper that strips trailing whitespace, so the text arriving
-    # here has usually lost its final newline. Faithfully preserving that absence put
-    # `\ No newline at end of file` in every merge-back pull request, and left the next commit that
-    # touches the file carrying a spurious one-line diff.
+    # The caller strips trailing whitespace, so the text usually arrives without its final
+    # newline; without it every merge-back pull request shows `\ No newline at end of file`.
     return out if out.endswith("\n") else out + "\n"
 
 

@@ -175,7 +175,7 @@ def test_a_stack_with_nothing_holdable_is_refused_rather_than_held_emptily():
 
 def test_an_artifact_source_cannot_be_held_and_says_so():
     """LHPC resolves an `artifact` source to the branch tip and never checks its pin, so the
-    retry would install upstream anyway while the incident claimed the pin was held. Refusing is
+    retry would install upstream anyway while the incident claims the pin is held. Refusing is
     the only honest answer until the source becomes an ordinary pinned one."""
     manifest = MANIFEST.replace(
         '  path = "src/openhop-core"\n',
@@ -437,9 +437,8 @@ def test_a_failing_case_with_no_marker_is_named_as_unattributed():
 # ------------------------------------------------------------------ resume, and the one child
 
 def test_a_hold_already_in_the_policy_resumes_instead_of_failing(freeze_ctx, monkeypatch):
-    """The defect: a run that pushed the hold and then died left `freeze_edit` with nothing to
-    change, so `git commit` failed "nothing to commit" and the incident was told the hold was NOT
-    written — the opposite of the truth, and the reason a resume could never finish."""
+    """A run that pushed the hold and then died leaves `freeze_edit` nothing to change: the
+    resume finishes instead of failing on "nothing to commit", and reports the hold as written."""
     from bot import cli
 
     bot_dir = freeze_ctx.clone("o/lhpc-release-bot")
@@ -479,8 +478,8 @@ def test_an_unclaimed_hold_is_dispatched(freeze_ctx):
 
 
 def test_a_hold_written_without_a_retry_leaves_the_attempt_unresolved():
-    """The interruption the audit reproduced: policy holds, incident says a retry is owed, and
-    the record called itself settled."""
+    """An interrupted freeze: the policy holds and the incident says a retry is owed, so the
+    record is not settled."""
     from bot.attempt import Attempt
     att = Attempt(run_id="1", state="restored", frozen=["src/x"])
     assert att.unresolved, "a hold with no retry is an obligation, not a finished attempt"
@@ -759,7 +758,7 @@ def _build_then_recover(tmp_path, monkeypatch, marker):
 
 
 def test_a_builder_that_blamed_the_recipe_becomes_a_hold_in_recovery(tmp_path, monkeypatch):
-    """F1's crossing: the marker the builder wrote survives the stage boundary in the attempt
+    """The marker the builder wrote survives the stage boundary in the attempt
     record and becomes a real hold when recovery runs. Parsing the marker is not the contract —
     freezing the stack the builder named is."""
     # Bound to the run stage_build actually dispatches in this harness, and to the candidate on
@@ -803,8 +802,8 @@ def test_an_attempt_is_based_on_main_unless_the_rehearsal_says_otherwise(monkeyp
 def test_the_retry_inherits_the_ref_from_the_record_not_the_environment(freeze_ctx, monkeypatch,
                                                                        env):
     """A parent's recovery may be dispatched by anybody, with any inputs — an ordinary `recover`
-    supplies no `lhpc_ref` at all. Reading the environment here turned a recorded rehearsal into
-    an ordinary child whose publication predicate then allowed it to publish."""
+    supplies no `lhpc_ref` at all. Read from the environment, a recorded rehearsal would become
+    an ordinary child whose publication predicate then allows it to publish."""
     from bot import cli
     monkeypatch.setenv("LHPC_REF", env)
     cli._auto_freeze(freeze_ctx, 5, _att(base_ref="rehearsal/auto-freeze"))
@@ -911,9 +910,8 @@ class _IssueStore:
 
 
 def test_a_hold_that_owes_a_retry_keeps_the_attempt_findable():
-    """`open_attempts` reads OPEN issues. Live attempt #7 was closed while its body still said
-    unresolved, so recovering it answered 'no attempt to recover' while the policy carried the
-    hold — the obligation was simply gone."""
+    """`open_attempts` reads OPEN issues, so an attempt that still owes a retry stays open:
+    closed, recovering it would answer 'no attempt to recover' while the policy holds."""
     from bot.attempt import Attempt
     owed = Attempt(run_id="100", state="restored", frozen=["src/LoRaHAM_Daemon"], incident=99)
     assert owed.unresolved, "a written hold with no claimed retry still owes one"
@@ -922,9 +920,8 @@ def test_a_hold_that_owes_a_retry_keeps_the_attempt_findable():
 
 
 def test_an_incident_without_a_written_hold_still_owes():
-    """The incident is opened BEFORE the policy is pushed. A run lost in between left an issue
-    asserting a retry was owed while `frozen` was empty, and keying only on `frozen` called that
-    settled."""
+    """The incident is opened BEFORE the policy is pushed: a run lost in between leaves an issue
+    saying a retry is owed while `frozen` is empty, and that is not settled."""
     from bot.attempt import Attempt
     assert Attempt(run_id="1", state="restored", incident=99).unresolved
 
@@ -944,11 +941,8 @@ def test_only_the_designated_retry_passes_its_parents_block():
 
 
 def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatch):
-    """Driven through the REAL `Ctx.open_attempts`, because issue STATE is what it reads.
-
-    Live attempt #7 carried a written hold and an unclaimed retry, and was closed anyway. Its
-    body still said unresolved; the lookup could not see it.
-    """
+    """Driven through the REAL `Ctx.open_attempts`, because issue STATE is what it reads: an
+    attempt with a written hold and an unclaimed retry is not closed."""
     from bot import cli
     from bot.attempt import Attempt
 
@@ -973,11 +967,8 @@ def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatc
 
 
 def test_recovery_leaves_an_attempt_open_while_it_still_owes_a_retry(tmp_path, monkeypatch):
-    """The crossing the audit asked for: real `stage_recover`, real issue state.
-
-    Live attempt #7 went through exactly this path and was closed with an unclaimed retry still
-    owed, which put the obligation out of reach of every later lookup.
-    """
+    """End to end through the real `stage_recover` and real issue state: an attempt closed with
+    an unclaimed retry would be out of reach of every later lookup."""
     from bot import cli
     from bot.attempt import Attempt
 
@@ -1037,13 +1028,8 @@ id = "chat"
 
 
 def test_the_plan_claims_its_retry_before_either_branch():
-    """A structural guard, because the defect was an ORDER.
-
-    The no-move path used to return through baseline verification without ever claiming, so a
-    child that found nothing eligible still did real work — it dispatched proof — while the
-    incident said the retry was unclaimed and a second child could take it. `_claim_the_retry`
-    must therefore come before the `if not moved:` branch, not inside the other one.
-    """
+    """A structural guard on ORDER: `_claim_the_retry` comes before the `if not moved:` branch,
+    because a child that finds nothing eligible still dispatches proof."""
     import inspect
 
     from bot import cli
@@ -1156,9 +1142,8 @@ class _ChildCtx(_BuildCtx):
 def test_a_successful_retry_settles_its_parent_and_unblocks_the_next_run(tmp_path):
     """The lifecycle, asserted from PERSISTED state.
 
-    A claim only says a child took the work. Until its terminal result is written the parent
-    still owes a retry — and it used to owe it for ever: `retry_run` stayed empty, the body kept
-    saying unresolved, and the next ordinary run refused a hold whose retry had already passed.
+    A claim only says a child took the work. The terminal result sets `retry_run`; without it the
+    body stays unresolved and the next ordinary run refuses a hold whose retry already passed.
     """
     from bot import cli
     store, number, _ = _held_parent_store()
@@ -1429,7 +1414,7 @@ def test_a_required_case_the_lane_reported_red_is_a_measured_failure(tmp_path):
     assert verdict == "failed" and proof, "a red case is measured, and settles the retry"
 
 
-# ------------------------------------------------- R7-1: the repair path, not the happy path
+# ------------------------------------------------- the repair path, not the happy path
 
 
 def _released_child(store, *, run_id="200", retry_of="100"):
@@ -1445,9 +1430,8 @@ def _released_child(store, *, run_id="200", retry_of="100"):
 class _FinishCtx(_BuildCtx):
     """A HAND-RUN `finish`: an attempt id and nothing else.
 
-    This is the context that exposed R7-1. The automatic dispatch carries `retry_of` and
-    `retry_incident`; an operator repairing an interrupted release does not, and cannot be
-    expected to reconstruct them.
+    The automatic dispatch carries `retry_of` and `retry_incident`; an operator repairing an
+    interrupted release does not, and cannot be expected to reconstruct them.
     """
 
     def __init__(self, tmp_path, store, attempt_id):
@@ -1474,12 +1458,11 @@ class _FinishCtx(_BuildCtx):
 
 
 def test_a_hand_run_finish_still_settles_the_parent(tmp_path):
-    """R7-1. `finish` on the released child, with no retry inputs, must settle the parent.
+    """`finish` on the released child, with no retry inputs, settles the parent.
 
-    Settlement used to read `ctx.retry_of` and record `ctx.run_id`, so this path closed the child
-    and returned immediately. The parent kept an empty `retry_run`, stayed unresolved and blocked
-    every later release — and `recover` on it refuses, because by then the version it names is
-    held by the child's commit. The identity has to come from the child's record.
+    The identity comes from the child's record, not from `ctx.retry_of` / `ctx.run_id`: else the
+    parent keeps an empty `retry_run`, stays unresolved and blocks every later release, and
+    `recover` on it refuses because the version it names is held by the child's commit.
     """
     from bot import cli
     store, parent_number, _ = _held_parent_store()
@@ -1501,16 +1484,15 @@ def test_a_hand_run_finish_still_settles_the_parent(tmp_path):
 
 
 def test_an_interruption_between_the_two_terminal_writes_leaves_the_child_findable(tmp_path):
-    """R7-1, second boundary: the ORDER of the two terminal writes.
+    """The ORDER of the two terminal writes: settle the parent, then close the child.
 
-    Attempt lookup searches OPEN issues. Closing the child first meant a failure before the
-    parent was settled left the parent owing a retry and the child unreachable — the repeat run
-    answered "no attempt to finalize" while the parent went on blocking every release.
+    Attempt lookup searches OPEN issues: with the child closed first, a failure before the parent
+    is settled leaves the parent owing a retry and the child unreachable.
 
     The failure is injected at the SETTLEMENT, which is the only place that distinguishes the two
     orders: settle-then-close leaves the child open for the repeat run, close-then-settle has
     already thrown it away. Injecting at the child's close instead would pass under either order
-    and prove nothing — which is what a first version of this test did.
+    and prove nothing.
     """
     from bot import cli
     store, parent_number, _ = _held_parent_store()
@@ -1540,8 +1522,7 @@ def test_an_interruption_between_the_two_terminal_writes_leaves_the_child_findab
 
 @pytest.mark.parametrize("stage", ["integrate", "image"])
 def test_finish_refuses_an_attempt_that_released_nothing(tmp_path, stage):
-    """R7-1, third boundary: a typo in the operator path must not authorise finishing a rejected
-    candidate.
+    """A typo in the operator path must not authorise finishing a rejected candidate.
 
     `finish` repairs a release that STANDS. Pointed at a restored attempt — one digit away from
     the right id — integrate would have pushed a candidate nothing released towards `dev`, and
@@ -1557,7 +1538,7 @@ def test_finish_refuses_an_attempt_that_released_nothing(tmp_path, stage):
     assert "recover" in caught.value.next_action.lower()
 
 
-# ---------------------------------------- R7-2: precedence, not a majority vote, in the verdict
+# ---------------------------------------- precedence, not a majority vote, in the verdict
 
 
 def _baseline_gh_invalid(*, head_sha=None, conclusion="failure", junit=None, refs=("b" * 40,),
@@ -1609,7 +1590,7 @@ def _baseline_gh_invalid(*, head_sha=None, conclusion="failure", junit=None, ref
     ("the baseline ref moved while the proof was in flight", {"refs": ("b" * 40, "c" * 40)}),
 ])
 def test_red_evidence_from_an_untrustworthy_run_is_unproven_not_failed(tmp_path, what, kwargs):
-    """R7-2. Precedence, not a majority vote.
+    """Precedence, not a majority vote.
 
     Each of these carries genuinely RED evidence — a failed lane job, a red required case — AND a
     reason the evidence cannot answer for the held composition. Reading the verdict as
@@ -1638,14 +1619,9 @@ def test_the_controls_still_settle(tmp_path):
 
 
 def test_a_doubly_red_baseline_is_failed_not_unproven(tmp_path):
-    """R8-1, and the shape this repo has actually witnessed.
-
-    When the kiss regression was broken on purpose, the release lane went red AND the ordinary
-    `testlab` job went red with it — the same source breaks both. Splitting `identity` off from
-    `outcome` was right, but a red job that is not the lane was left in `identity`, and a later
-    change made everything in `identity` mean "could not measure". The two together turned the
-    ordinary shape of a broken held baseline into `unproven`: the parent would then never settle,
-    and every later release would be blocked behind an obligation nothing could ever discharge.
+    """A broken held baseline: the release lane red AND the ordinary `testlab` job red with it
+    (the same source breaks both). That is failed, not unproven: an unproven parent never
+    settles and blocks every later release.
 
     A required job that ran on this commit and concluded failure IS a measurement. It names no
     stack — which is why it still bars an attribution in `stage_prove` — but the question here is
@@ -1667,11 +1643,8 @@ def test_an_ordinary_job_red_on_its_own_is_still_failed(tmp_path):
 
 
 def test_a_hand_run_finish_still_tells_the_incident_what_happened(tmp_path):
-    """The reporting half of R7-1. A hand-run `finish` carries no incident number either.
-
-    Without the parent's record to fall back on, the terminal outcome went nowhere: the incident
-    kept a claim and never learned the retry had released, so a reader saw a retry owed for ever.
-    """
+    """A hand-run `finish` carries no incident number either: the incident is still told the
+    retry released, so it does not show a retry owed for ever."""
     from bot import cli
     store, _parent_number, parent = _held_parent_store()
     _child_number, _child = _released_child(store)

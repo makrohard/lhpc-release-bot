@@ -34,8 +34,7 @@ def test_a_record_survives_a_round_trip_through_an_issue_body():
 
 
 def test_a_record_written_before_the_history_index_reads_index_json():
-    """Records outlive runs: one written by the bot before it knew of index-v3.json has no
-    `binary_index`, and it published into index.json."""
+    """Records outlive runs: one without `binary_index` published into index.json."""
     import json
     body = att(state="mutated", dispatched=["meshtastic"], index_snapshot={"stacks": {}}).to_body()
     old = body.replace('"binary_index": "index.json",\n  ', "")
@@ -138,10 +137,8 @@ def test_the_body_says_what_a_released_attempt_still_owes():
 
 
 def test_a_labelled_issue_with_no_readable_record_is_not_silence():
-    """The label IS the assertion that a record was written. Dropping such an issue as "nothing
-    here" defeated the distinction the design rests on: nothing was written is not the same as
-    something was written and cannot be read. Dropped, it blocked no release and could be
-    addressed by neither repair mode."""
+    """The label IS the assertion that a record was written: an issue that carries it and no
+    record is unreadable and blocks, never "nothing here"."""
     from bot.attempt import record_of_labelled_issue
     for body in ("", "a person opened this by hand", "<!--attempt {\"run_id\": \"1\"}"):
         with pytest.raises(Unreadable, match="label but no attempt record"):
@@ -150,8 +147,7 @@ def test_a_labelled_issue_with_no_readable_record_is_not_silence():
 
 def test_a_mutated_record_must_say_what_it_dispatched():
     """"Mutated" MEANS a publish was started, so an empty `dispatched` describes something that
-    cannot have happened. Such a record used to validate and then recover as "clean" — a publish
-    that was started, undone as if it never was."""
+    cannot have happened; such a record must not validate and then recover as "clean"."""
     att = Attempt(run_id="1", state="mutated", version="0.3.9", base_sha="a" * 40,
                   candidate_sha="b" * 40, branch="pins/x", index_snapshot={"stacks": {}})
     with pytest.raises(Unreadable, match="dispatched"):
@@ -325,8 +321,7 @@ def test_an_unreachable_source_beside_a_move_is_reported_and_the_plan_goes_on(tm
 @pytest.mark.parametrize("body", ["readable", "cut-short"])
 def test_a_failed_read_after_a_dispatch_keeps_the_run_and_its_identity(tmp_path, monkeypatch,
                                                                        body):
-    """Attempt #73's loss: GitHub answered 500 to the first read of a build it had just started,
-    the id in the dispatch reply was dropped, and nothing could settle that writer afterwards.
+    """A 500 on the first read of a build just started must not lose the dispatch reply's id.
     The id is recorded at once; workflow, attempt and commit come from the run the wait returns,
     and are saved before the evidence is judged, so the builder's marker still attributes."""
     from bot import cli
@@ -416,8 +411,8 @@ def test_the_build_stage_run_twice_dispatches_one_build(tmp_path, monkeypatch):
 
 
 def test_a_record_built_from_a_full_history_index_stays_small(tmp_path, monkeypatch):
-    """The record lives in an issue body, which GitHub caps at 65,536 characters. With the whole
-    index-v3 history inside it, it grew 18,070 -> 33,669 characters over four attempts."""
+    """The record lives in an issue body, which GitHub caps at 65,536 characters: the index-v3
+    history must not grow it with every attempt."""
     import json
 
     from bot import cli
@@ -597,8 +592,8 @@ def test_a_stack_is_built_for_every_target_it_has_each_recorded_before_the_next(
 
 
 def test_a_stack_with_only_a_pi_entry_is_built_once_as_before(monkeypatch):
-    """meshtastic has no PC entry yet: one build, recorded under the stack name as every record
-    before targets was (and as the index.json path still is)."""
+    """meshtastic has no PC entry yet: one build, recorded under the stack name, as on the
+    index.json path."""
     ctx = _TargetsCtx("meshtastic", _meshcom_index())
     ctx.index["stacks"]["meshtastic"].insert(0, _target_entry("meshtastic", TARGETS[0], 700,
                                                               own_run=700))
@@ -698,7 +693,7 @@ def test_an_index_entry_naming_no_target_stops_the_build_before_any_dispatch(mon
     assert not [e for e in ctx.log if e[0] == "dispatch"]
 
 
-# ---- P9: a run blocked by an unresolved attempt settles the oldest of them by itself ----
+# ---- a run blocked by an unresolved attempt settles the oldest of them by itself ----
 
 def test_a_plan_blocked_by_open_attempts_names_the_oldest_before_it_stops(tmp_path, monkeypatch):
     """The recover job of the same run takes the id the plan wrote; it must be written BEFORE the

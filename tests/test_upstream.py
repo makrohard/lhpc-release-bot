@@ -324,8 +324,8 @@ def _refused(monkeypatch, code, **headers):
     ids=["403-rate-limit", "429", "403-permission", "404"])
 def test_a_rate_limited_release_read_skips_the_source_and_a_refusal_is_a_fault(
         monkeypatch, code, headers, status):
-    """GitHub's rate-limit 403 says so in its headers, not in urllib's text, so it read as a fault
-    and stopped every move that week. The same helper the API client uses decides it here."""
+    """GitHub's rate-limit 403 says so in its headers, not in urllib's text: it skips the source
+    and is no fault. The same helper the API client uses decides it here."""
     _refused(monkeypatch, code, **headers)
     remote = _ApiRemote([A, B], tags={"v1.0.0": B})
     git = examine(src(A), {"track": "release"}, remote)

@@ -312,7 +312,7 @@ def test_v3_an_entry_that_differs_in_provenance_is_not_ours():
 
 
 def test_v3_the_publishers_run_field_is_not_part_of_what_the_fragment_states():
-    """The publisher writes `build_run` (lhpc-binaries S1) beside `inputs` and `published_at`. Our
+    """The publisher writes `build_run` (lhpc-binaries) beside `inputs` and `published_at`. Our
     own entry carrying it is still ours: the build stage must not read it as somebody else's
     publish, and recovery must not call it a conflict."""
     from bot.cli import published_first, reconcile_v3
@@ -324,7 +324,7 @@ def test_v3_the_publishers_run_field_is_not_part_of_what_the_fragment_states():
 
 def test_v3_the_build_stage_takes_its_own_entry_with_build_run_as_published(tmp_path, monkeypatch):
     """The same through the public path: a green v3 build whose live entry carries the
-    publisher's `build_run` is this attempt's publish, not somebody else's (second read)."""
+    publisher's `build_run` is this attempt's publish, not somebody else's."""
     import json
 
     from bot import cli
@@ -361,7 +361,7 @@ def test_v3_recover_leaves_a_new_composition_where_it_is():
 
 def test_v3_recover_stops_when_our_build_replaced_a_published_composition():
     """The one case history cannot absorb: a rebuild of a composition an older controller already
-    selects replaced that controller's proven entry, and B1 has no v3 rollback."""
+    selects replaced that controller's proven entry, and there is no v3 rollback."""
     from bot.cli import reconcile_v3
     old = v3entry("8")
     mine = v3entry("6", published="2026-10-16T09:00:00Z")          # same pins, same inputs
@@ -432,7 +432,7 @@ def _frag_without(key: str) -> str:
 ])
 def test_a_fragment_this_attempt_cannot_claim_is_refused(body, why):
     """It comes out of the build container and later becomes the expectation a rollback is
-    judged against, so well-formed JSON is not enough. A missing `stack` key used to pass as
+    judged against, so well-formed JSON is not enough: a missing `stack` key must not pass as
     whichever stack we hoped for."""
     from bot.cli import entry_from_fragment
     assert entry_from_fragment(body, "meshtastic", CAND) is None, why
@@ -528,10 +528,10 @@ def test_v3_a_snapshot_of_keys_gives_the_verdicts_of_a_snapshot_of_entries(ours,
 
 
 # ------------------------------------------------ recovery: an unproven attempt's OWN v3 entries
-# Plan part 2, P2 + P5: an entry is the attempt's own only when its `build_run` is the recorded
-# build run's id AND attempt and it agrees with the fragment. An unproven attempt withdraws its
-# own entries (rollback-binary withdraw-v3), reads them back gone, and then reconciles with ONLY
-# those own entries, so a same-file entry of another publisher is a conflict, never ours.
+# An entry is the attempt's own only when its `build_run` is the recorded build run's id AND
+# attempt and it agrees with the fragment. An unproven attempt withdraws its own entries
+# (rollback-binary withdraw-v3), reads them back gone, and then reconciles with ONLY those own
+# entries, so a same-file entry of another publisher is a conflict, never ours.
 
 CAND = "c" * 40
 BUILD = {"id": 777, "workflow": 9, "attempt": 1, "sha": "d" * 40}
@@ -634,7 +634,7 @@ class _RecoverCtx:
 
 
 def _own(sha="6", run="777.1", **over):
-    """This attempt's meshtastic build as the index holds it after S1: a new composition."""
+    """This attempt's meshtastic build as the index holds it: a new composition."""
     e = dict(v3entry(sha, pin="2", inputs="3"), **over)
     if run is not None:
         e["build_run"] = run
@@ -764,7 +764,7 @@ def test_recovery_withdraws_the_published_pi_build_and_leaves_an_unpublished_pc_
 
 
 def test_a_proven_attempt_keeps_its_binary():
-    """His Q1 is about UNPROVEN binaries only: a proven attempt in recovery withdraws nothing."""
+    """Only UNPROVEN binaries are withdrawn: a proven attempt in recovery withdraws nothing."""
     old, mine = v3entry("8"), _own()
     ctx = _RecoverCtx(fragment=core(mine), live=[mine, old], snapshot=[old], ci="success")
     assert _recover(ctx) == 0

@@ -134,7 +134,7 @@ def test_bullets_name_the_component_the_range_and_the_consumers():
     assert out == ["reticulum: aaaaaaaaa -> bbbbbbbbb (1.5.3), used by rns, nomadnet"]
 
 
-# --------------------------------------------------- R7-3: dev that has NOT opened a new cycle
+# --------------------------------------------------- dev that has NOT opened a new cycle
 
 # The ordinary case, and the one every earlier fixture missed: `dev` has not moved since the last
 # release, so its first section is the OLD released one rather than a newer unreleased cycle.
@@ -151,11 +151,8 @@ DEV_NOT_MOVED = """# Changelog
 
 
 def test_a_patch_lands_above_a_stale_dev_section_not_below_it():
-    """R7-3, the live defect. `dev` at 0.3.14, releasing 0.3.15.
-
-    Inserting after the first heading assumed that heading was newer. Here it is older, so the
-    file came out `0.3.14, 0.3.15, 0.3.13` — which is what the bot actually opened as PR #4.
-    """
+    """`dev` at 0.3.14, releasing 0.3.15: the new section goes above the older first heading,
+    never after it (`0.3.14, 0.3.15, 0.3.13`)."""
     out = merge_back(DEV_NOT_MOVED, "- kiss + bridge", "0.3.15")
     order = [line[3:].strip() for line in out.splitlines() if line.startswith("## ")]
     assert order == ["0.3.15", "0.3.14", "0.3.13"], f"out of order: {order}"
@@ -184,9 +181,8 @@ def test_merge_back_stays_idempotent_on_the_stale_dev_case():
 
 def test_the_result_always_ends_with_a_newline():
     """The caller reads `dev` through a helper that strips trailing whitespace, so the text
-    arriving here has usually already lost its final newline. Preserving that faithfully put
-    `\\ No newline at end of file` in every merge-back pull request and left a spurious one-line
-    diff for whatever touched the file next. Found by a reviewer reading the live PR."""
+    arriving here has usually lost its final newline; the result still ends with one, or every
+    merge-back pull request shows `\\ No newline at end of file`."""
     for stripped in (DEV_NOT_MOVED.rstrip(), DEV.rstrip()):
         for version in ("0.3.15", "0.3.6", "0.0.1"):
             out = merge_back(stripped, "- a bullet", version)
@@ -195,10 +191,8 @@ def test_the_result_always_ends_with_a_newline():
 
 
 def test_idempotence_survives_a_heading_with_trailing_whitespace():
-    """The guard and the insertion must read the file the same way. The guard was a substring
-    search for `## <version>\\n` while `HEADING` tolerates trailing spaces, so a heading written
-    `## 0.3.15 ` — which the insertion happily counts as 0.3.15 — slipped past it and the section
-    was added a second time. Deciding both from the same parse removes the disagreement."""
+    """The guard and the insertion must read the file the same way: a heading written
+    `## 0.3.15 ` (trailing space) is 0.3.15 for both, so the section is not added twice."""
     once = merge_back(DEV_NOT_MOVED, "- kiss + bridge", "0.3.15")
     padded = once.replace("## 0.3.15\n", "## 0.3.15 \n", 1)
     again = merge_back(padded, "- kiss + bridge", "0.3.15")
@@ -218,10 +212,8 @@ def test_the_idempotent_path_still_ends_with_a_newline():
 
 
 def test_a_v_prefixed_cycle_is_still_a_version():
-    """PEP 440 permits a leading `v`, and one character was the whole difference between the case
-    the pre-release fix handles and the downgrade it exists to prevent: `v0.4.0` failing to parse
-    sends the caller down the "nothing can be inferred" path, which advances and overwrites the
-    cycle somebody opened."""
+    """PEP 440 permits a leading `v`: `v0.4.0` failing to parse would send the caller down the
+    "nothing can be inferred" path, which advances and overwrites the cycle somebody opened."""
     from bot.changelog import version_order
     assert version_order("v0.4.0") == (0, 4, 0) == version_order("0.4.0")
     assert version_order("V0.4.0") == (0, 4, 0), "PEP 440 is case-insensitive about the prefix"
@@ -290,9 +282,8 @@ def _held(ctx) -> bool:
          "next-tag-taken"])
 def test_a_version_that_cannot_be_released_holds_the_plan_with_nothing_pushed(
         tmp_path, monkeypatch, capsys, tags, on_main, declared, why):
-    """Main at 0.14.0 with no v0.14.0 tag made the bot release v0.14.1, and a taken tag was found
-    only after the binaries were published. Both are checked at plan: the run holds (green, no
-    record, no branch) and says why in one `degraded release: version` issue."""
+    """A version that cannot be released is caught at plan, before any binary is published: the
+    run holds (green, no record, no branch) and says why in one `degraded release: version` issue."""
     outcome, ctx = _tagged_plan(tmp_path, monkeypatch, tags, on_main, declared)
     assert outcome == 0 and _held(ctx)
     [issue] = ctx.issues
@@ -308,8 +299,8 @@ def test_a_version_that_cannot_be_released_holds_the_plan_with_nothing_pushed(
                          ids=["tag-on-an-ancestor", "tag-is-main"])
 def test_main_tagged_on_itself_or_an_ancestor_goes_on_to_prepare(tmp_path, monkeypatch, tagged,
                                                                   on_main):
-    """Rule A12: main may carry commits after its tag; they are released as the next patch. A
-    tag on main itself needs no ancestry answer (`on_main=False` would refuse if it were asked)."""
+    """Main may carry commits after its tag; they are released as the next patch. A tag on main
+    itself needs no ancestry answer (`on_main=False` would refuse if it were asked)."""
     stop, _ = _tagged_plan(tmp_path, monkeypatch, {"v0.12.10": tagged}, on_main=on_main)
     assert stop.stage == "prepare" and "reached prepare" in stop.observed
 

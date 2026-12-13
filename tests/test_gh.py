@@ -1,7 +1,7 @@
 """One API call that fails: which failures are tried again, and which are not.
 
-Every stage waits on GitHub. One 500, one rate limit or one cut reply used to end the stage; in a
-four-hour proof wait that rolled a green candidate back. A read is tried again; a write never is,
+Every stage waits on GitHub, and one 500, one rate limit or one cut reply must not end it: in a
+four-hour proof wait that rolls a green candidate back. A read is tried again; a write never is,
 because a lost reply may hide a write that happened.
 """
 from __future__ import annotations

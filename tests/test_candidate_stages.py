@@ -399,7 +399,7 @@ setuptools==84.0.0 \\
 tomli==2.2.1 ; python_version < "3.11" \\
     --hash={_h("4")}
 """
-# the three moves of the v0.16.5 rehearsal, as pip-compile writes them (no header)
+# three moves, as pip-compile writes them (no header)
 REFRESHED = (COMMITTED.split("\n", 1)[1].replace("click==8.5.0", "click==8.5.1")
              .replace("pycparser==3.11", "pycparser==3.12")
              .replace("setuptools==84.0.0", "setuptools==84.2.1"))

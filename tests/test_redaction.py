@@ -1,8 +1,8 @@
 """No credential may reach anything this bot writes.
 
-The auditor reproduced the whole chain with a dummy token: the clone URL embeds the credential,
-git repeats the failing command in its error, and the catch-all handler puts that error into a
-public issue. These cases hold each link shut.
+The whole chain, with a dummy token: the clone URL embeds the credential, git repeats the
+failing command in its error, and the catch-all handler puts that error into a public issue.
+These cases hold each link shut.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def test_a_credential_inside_a_url_goes_even_when_it_is_not_ours():
 
 def test_the_git_error_that_carries_the_clone_url_is_already_scrubbed(
         _token, monkeypatch, tmp_path):
-    """The failure the auditor reproduced: a clone that fails names the URL it was given."""
+    """A clone that fails names the URL it was given: that error is scrubbed."""
     from bot import cli
 
     class Failed:

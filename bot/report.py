@@ -3,7 +3,7 @@ stops.
 
 The rule for both: the parts that cost nothing are never omitted, and the parts that need
 another API call are best-effort. A failure with no diagnostics still has to produce a usable
-report — the original problem this bot exists to fix was a red run nobody was told about.
+report: a red run nobody is told about is what this bot exists to prevent.
 """
 from __future__ import annotations
 
