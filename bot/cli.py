@@ -403,7 +403,7 @@ def _lock_finding(name: str, rule: dict, lhpc: Path, remote, lock_of):
     """LHPC's libraries: a freeze in this job's own policy decides first, and then neither the
     refresh runs nor the `pins` output is read."""
     new, fault = ([], "") if up.freeze_of(rule, f"extra.{name}")[0] else lock_of(name)
-    return pins.lock_finding(name, rule, lhpc, new, remote, fault)
+    return pins.lock_finding(name, rule, lhpc, new, remote, fault, ref=base_ref())
 
 
 def _edit(lhpc: Path, moved, version: str, locks: dict) -> list:
@@ -434,7 +434,7 @@ def _edit(lhpc: Path, moved, version: str, locks: dict) -> list:
     keys = {f.key for f in moved}
     for name, entries in locks.items():
         if f"extra.{name}" in keys:
-            pins.write_lock(lhpc, entries)                  # proved by check_lock in `pins`
+            pins.write_lock(lhpc, entries, ref=base_ref())  # proved by check_lock in `pins`
 
     bullets = cl.pin_bullets(moved)
     (lhpc / "CHANGELOG.md").write_text(
@@ -491,7 +491,7 @@ def stage_pins(ctx: Ctx) -> int:
 
         def refresh(name: str) -> tuple:
             try:
-                _old, locks[name] = pins.refresh_lock(lhpc, ctx.work / LOCK_OUT)
+                _old, locks[name] = pins.refresh_lock(lhpc, ctx.work / LOCK_OUT, ref=base_ref())
             except pins.CheckFailed as exc:
                 out["locks"][name] = {"fault": f"{exc.observed}\n{exc.detail}".strip()}
                 return [], out["locks"][name]["fault"]
@@ -718,7 +718,7 @@ def stage_plan(ctx: Ctx) -> int:
             return [], (f"{pins.LOCK} could not be refreshed in the `pins` job:\n"
                         + pins.fenced(str(got["fault"]), pins.LOCK_DIFF_MAX))
         try:
-            locks[name] = pins.checked_lock(lhpc, str(got.get("text", "")))
+            locks[name] = pins.checked_lock(lhpc, str(got.get("text", "")), ref=base_ref())
         except pins.CheckFailed as exc:
             raise Stop("plan", exc.observed, exc.next_action, exc.detail, code="pins-lock") from None
         return locks[name], ""

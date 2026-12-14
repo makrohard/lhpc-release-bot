@@ -294,6 +294,32 @@ def test_the_plan_writes_the_refreshed_lock_under_its_header(origin, tmp_path, m
     assert "LHPC libraries, newer major not moved (a hand item): cryptography 51.0.1" in moved
 
 
+def test_a_rehearsal_without_a_lock_is_reported_against_its_own_ref(origin, tmp_path, monkeypatch):
+    """The real `_findings` under `stage_plan` on a rehearsal ref that carries no lock: the plan's
+    stop names that ref, not `main` (the pins job's own lock fault stays in its output)."""
+    side = tmp_path / "side"
+    git("clone", "-q", str(origin), str(side), cwd=tmp_path)
+    git("push", "-q", "origin", "HEAD:refs/heads/rehearsal/x", cwd=side)
+    monkeypatch.setenv("LHPC_REF", "rehearsal/x")
+    monkeypatch.setattr(cli.up.Remote, "latest_pypi", staticmethod(lambda package: ""))
+    monkeypatch.setattr(cli.up, "examine_extra", lambda name, rule, current, remote: Finding(
+        key=f"extra.{name}", track=rule.get("track", ""), status="at-pin"))
+    monkeypatch.setattr(cli.up, "policy_gaps", lambda *a, **k: [])
+    monkeypatch.setattr(cli.mf, "pinned_sources", lambda text: [])
+    for name, value in (("graywolf_version", ""), ("meshtastic_web", ("", "")),
+                        ("meshtastic_cli", "")):
+        monkeypatch.setattr(cli.mf, name, lambda text, v=value: v)
+    monkeypatch.setattr(cli, "_degraded", lambda *a, **k: None)
+    work = tmp_path / "plan"
+    work.mkdir()
+    ctx = _Ctx(origin, work, mode="dry-run")
+    run_pins_job(ctx, monkeypatch)
+    with pytest.raises(cli.Stop) as stop:
+        cli.stage_plan(ctx)
+    assert "LHPC `rehearsal/x` has no requirements.txt" in stop.value.observed
+    assert "LHPC `main`" not in stop.value.observed
+
+
 def _dev_moves(origin, tmp_path, att, files):
     """dev moves on (one commit of `files`), then the release stands on main."""
     side = tmp_path / "side"

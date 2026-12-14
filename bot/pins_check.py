@@ -168,7 +168,7 @@ def lock_argvs(python: str, venv: Path, out: Path, pyproject: Path, extra=()) ->
              str(pyproject)]]
 
 
-def _committed_lock(lhpc: Path, ref: str = "main") -> str:
+def _committed_lock(lhpc: Path, ref: str) -> str:
     if not (lhpc / LOCK).is_file():
         raise CheckFailed(f"LHPC `{ref}` has no {LOCK}",
                           f"Release LHPC with its lock named {LOCK} (LHPC 0.16.3 or later). "
@@ -236,12 +236,13 @@ def caps(entries) -> str:
     return "\n".join(lines) + "\n"
 
 
-def refresh_lock(lhpc: Path, out: Path, runner=None, python=PYTHON, clock=None) -> tuple:
+def refresh_lock(lhpc: Path, out: Path, runner=None, python=PYTHON, clock=None,
+                 ref: str = "main") -> tuple:
     """LHPC's lock recompiled with `--upgrade` under `caps`, into `out/<LOCK>` (outside the
     checkout). Returns `(old entries, new entries)`; raises CheckFailed on any failure.
     `runner` defaults to `run`, looked up at call time (the plan stage's test seam)."""
     runner = runner or run
-    old = lock_entries(_committed_lock(lhpc))
+    old = lock_entries(_committed_lock(lhpc, ref))
     clock = clock or Clock()
     interpreter(python, runner, clock)
     out.mkdir(parents=True, exist_ok=True)
@@ -297,7 +298,8 @@ def _digest(entries) -> str:
     return hashlib.sha256("\n".join(entries).encode()).hexdigest()[:12]
 
 
-def lock_finding(name: str, rule: dict, lhpc: Path, new: list, remote, fault: str = ""):
+def lock_finding(name: str, rule: dict, lhpc: Path, new: list, remote, fault: str = "",
+                 ref: str = "main"):
     """One `up.Finding` for LHPC's libraries, from the committed lock, the refreshed entries
     `new` (or the refresh's `fault`) and this job's own policy rule. `detail` names the moves
     only (it becomes the release bullet); `notes` carries what only the run summary shows. Track
@@ -305,7 +307,7 @@ def lock_finding(name: str, rule: dict, lhpc: Path, new: list, remote, fault: st
     base = {"key": f"extra.{name}", "track": rule.get("track", "manual")}
     frozen = up.freeze_of(rule, base["key"])[0]
     try:
-        old = lock_entries(_committed_lock(lhpc))
+        old = lock_entries(_committed_lock(lhpc, ref))
     except CheckFailed as exc:
         return up.Finding(status="fault", detail=f"{exc.observed}\n{exc.detail}".strip(), **base)
     if frozen:
@@ -326,10 +328,10 @@ VERSION = re.compile(r"[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0
 HASH = re.compile(r"sha256:[0-9a-f]{64}")
 
 
-def checked_lock(lhpc: Path, text: str) -> list:
+def checked_lock(lhpc: Path, text: str, ref: str = "main") -> list:
     """The entries of the refreshed lock `text`, or CheckFailed naming the first rule it breaks
     (its offending part fenced in the detail)."""
-    old = _by_name(lock_entries(_committed_lock(lhpc)))
+    old = _by_name(lock_entries(_committed_lock(lhpc, ref)))
     entries = lock_entries(text)
     new = _by_name(entries)
 
@@ -342,7 +344,7 @@ def checked_lock(lhpc: Path, text: str) -> list:
             refuse("a line is not `name==version`", e)
     if new.keys() != old.keys() or len(entries) != len(new):
         refuse("it adds, drops or repeats a library",
-               lock_changes(lock_entries(_committed_lock(lhpc)), entries))
+               lock_changes(lock_entries(_committed_lock(lhpc, ref)), entries))
     for name, (ver, e) in sorted(new.items()):
         head, _, hashes = e.partition(" | ")
         if not VERSION.fullmatch(ver):
@@ -366,10 +368,10 @@ def render(entries) -> str:
     return "".join(out)
 
 
-def write_lock(lhpc: Path, entries) -> None:
+def write_lock(lhpc: Path, entries, ref: str = "main") -> None:
     """The lock into the checkout: the committed file's leading comment lines (pip-compile writes
     no header) + `render(entries)`. The only writer, so nothing but an entry reaches pip."""
-    lines = _committed_lock(lhpc).splitlines(keepends=True)
+    lines = _committed_lock(lhpc, ref).splitlines(keepends=True)
     head = "".join(itertools.takewhile(lambda ln: ln.startswith("#"), lines))
     (lhpc / LOCK).write_text(head + render(entries))
 
