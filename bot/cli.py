@@ -130,8 +130,12 @@ class Stop(RuntimeError):
 
 
 def git(*args, cwd=None, check=True) -> str:
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False,
-                       timeout=1800)
+    try:
+        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False,
+                           timeout=1800)
+    except subprocess.TimeoutExpired:
+        # Its text and traceback name the command, and a clone's command carries the token URL.
+        raise RuntimeError(scrub(f"git {' '.join(args)}: no answer within 1800 s")) from None
     if check and r.returncode != 0:
         # Scrubbed HERE, not at the reporter: the clone URL carries the token, and this message
         # is what the catch-all handler puts into a public issue.

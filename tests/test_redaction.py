@@ -45,6 +45,24 @@ def test_the_git_error_that_carries_the_clone_url_is_already_scrubbed(
     assert TOKEN not in str(caught.value)
 
 
+def test_a_git_call_that_times_out_never_shows_the_clone_url(_token, monkeypatch, tmp_path):
+    """A clone past its time limit: the timeout names the command it gave up on, and a clone's
+    command carries the token URL. Neither the error nor its printed traceback may show it."""
+    import subprocess
+    import traceback
+
+    from bot import cli
+
+    def hangs(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+    monkeypatch.setattr(cli.subprocess, "run", hangs)
+    with pytest.raises(Exception) as caught:            # noqa: PT011 (the leak, not the class)
+        cli.git("clone", "-q", f"https://x-access-token:{TOKEN}@github.com/o/r.git", str(tmp_path))
+    printed = "".join(traceback.format_exception(caught.value))
+    assert TOKEN not in printed
+    assert f"https://{PLACEHOLDER}@github.com/o/r.git" in str(caught.value)
+
+
 def test_an_issue_body_is_scrubbed_however_it_was_assembled(_token):
     """The last link, and the one that matters: a diagnostic assembled anywhere at all still
     cannot publish a credential, because the scrub happens where the text leaves the process."""
