@@ -12,7 +12,7 @@ this carries only what a recovery needs.
 The lifecycle, and what each state permits:
 
     prepared        a candidate branch exists                  -> delete the branch
-    mutated         a publish was STARTED: its outcome may be unknown
+    mutated         a publish may have STARTED: its outcome may be unknown
     released        main + tag are pushed: THE COMMIT POINT    -> never roll binaries back
     integrated      dev fast-forwarded, or its PR opened
     image-published the image release is public
@@ -216,7 +216,7 @@ def recovery_decision(att: Attempt, main_sha: str, tag_sha: str, released_here: 
 
       "released"  this attempt's release exists: keep everything, finish what is owed
       "conflict"  a DIFFERENT commit holds the version: touch nothing, report
-      "restore"   a publish was started and nothing of ours was released: put the index back
+      "restore"   a publish may have started and nothing of ours was released: put the index back
       "clean"     no publish was ever started: only the candidate branch is left to remove
     """
     if main_sha == att.candidate_sha or released_here:

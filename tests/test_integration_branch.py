@@ -402,8 +402,8 @@ def test_a_scalar_with_no_version_in_it_advances_and_says_what_it_replaced(repo_
 def test_the_resolution_note_says_nothing_was_inserted_when_nothing_was(repo_dev_not_moved):
     """`merge_back` is idempotent: if `dev` already carries a section for the released version it
     keeps ITS text and inserts nothing. `stage_integrate` prints the resolution note verbatim into
-    the pull request it opens on a clean merge, so the note reports what happened, not "inserted
-    in version order"."""
+    the pull request it opens when no conflict remains, so the note reports what happened, not
+    "inserted in version order"."""
     from bot import cli
     r, candidate = repo_dev_not_moved
     git("checkout", "-qf", "dev", cwd=r)

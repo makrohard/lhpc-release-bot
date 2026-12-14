@@ -1309,17 +1309,17 @@ def _canon(entry) -> str:
 
 
 def unrecorded_dispatches(att) -> list:
-    """Stacks a publish was STARTED for whose run id was never written down.
+    """Units in `dispatched` whose run id was never written down.
 
     The record is saved before the dispatch precisely so a lost reply leaves a trace, but the
-    trace is only the stack name. Recovery cancels and waits by run id, so for these it would
+    trace is only the unit name. Recovery cancels and waits by run id, so for these it would
     cancel nothing, wait for nothing, and then read an index a publisher may still be writing.
     """
     return sorted(s for s in att.dispatched if f"binary:{s}" not in att.runs)
 
 
 def reconcile(dispatched, ours: dict, live: dict, snapshot: dict) -> tuple:
-    """Per stack a publish was started for: (restore, no-op, conflict).
+    """Per stack in `dispatched`: (restore, no-op, conflict).
 
     The whole entry is compared, never a few fields: an entry with the same artifact digest but
     different provenance is a different entry, and treating it as ours would let this attempt
@@ -1439,7 +1439,7 @@ def published_first(stacks: dict, stack: str, entry: dict) -> bool:
 
 
 def reconcile_v3(dispatched, ours: dict, live: dict, snapshot: dict) -> tuple:
-    """index-v3.json, per stack a publish was started for: (no-op, conflict). There is no restore:
+    """index-v3.json, per unit in `dispatched`: (no-op, conflict). There is no restore:
     the history keeps every other composition; an unproven attempt's own entries leave it first.
 
       no-op     live is the snapshot, or our entry is a NEW
@@ -2635,9 +2635,10 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
 
     # ---- settle every writer this attempt started, BEFORE touching anything -------------
     unsettled = []
-    # A publish was started for these and the reply was lost, so there is no run id to cancel or
-    # wait for. Silence about them is not evidence, and "no build is running now" is not either:
-    # that writer may have finished and published, and nothing ties its entry to this attempt.
+    # A publish may have started for these, but no run id was recorded, so there is none to
+    # cancel or wait for. Silence about them is not evidence, and "no build is running now" is not
+    # either: that writer may have finished and published, and nothing ties its entry to this
+    # attempt.
     # So such an attempt is never settled here; a person decides.
     forgotten = unrecorded_dispatches(att)
     if forgotten:
@@ -2662,7 +2663,7 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
                                  "the index back while that job can still write would undo the "
                                  "rollback. Re-run `recover` once it is terminal."))
 
-    # ---- reconcile every stack a publish was STARTED for --------------------------------
+    # ---- reconcile every unit in `dispatched` -------------------------------------------
     live = _live_index(ctx, att.binary_index).get("stacks", {})
     if att.binary_index == "index-v3.json":
         live = unit_view(live)          # keyed like `dispatched`, `published` and the snapshot
