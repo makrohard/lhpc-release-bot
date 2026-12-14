@@ -73,6 +73,8 @@ Milestones only.
 - The plan stops before pushing anything when a moved component raised a dependency floor its
   LHPC constraints file does not allow (naming the requirement and the pin where provable),
   or when LHPC's `requirements.lock` is not what its pyproject resolves to on Python 3.13.
+- A retry tells its incident when its held baseline passed, when an attempt record is unreadable and
+  on a hand-run `finish` after its parent closed; a git timeout no longer shows the clone URL.
 
 ## 0.1.0
 

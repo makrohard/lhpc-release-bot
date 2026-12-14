@@ -86,7 +86,7 @@ class Clock:
         # setup.py). They run in the `pins` job; next to the release token they refuse.
         if os.environ.get("AUTO_RELEASE_TOKEN"):
             raise CheckFailed("the Python pin checks refuse to run next to the release token",
-                              "Run them only in the token-free `pins` job (release.yml).")
+                              "Run them only in the `pins` job (no release token; release.yml).")
         left = self.end - time.monotonic()
         if left <= 0:
             return subprocess.CompletedProcess(argv, 124, "", f"`{' '.join(map(str, argv[:4]))} …` "
@@ -168,21 +168,22 @@ def lock_argvs(python: str, venv: Path, out: Path, pyproject: Path, extra=()) ->
              str(pyproject)]]
 
 
-def _committed_lock(lhpc: Path) -> str:
+def _committed_lock(lhpc: Path, ref: str = "main") -> str:
     if not (lhpc / LOCK).is_file():
-        raise CheckFailed(f"LHPC `main` has no {LOCK}",
+        raise CheckFailed(f"LHPC `{ref}` has no {LOCK}",
                           f"Release LHPC with its lock named {LOCK} (LHPC 0.16.3 or later). "
                           "Nothing was pushed.")
-    return _read(lhpc / LOCK, "LHPC `main`")
+    return _read(lhpc / LOCK, f"LHPC `{ref}`")
 
 
 REMEDY = ("On `dev`, run the command in the bot's `prepare` (bot/pins_check.py), commit the lock, "
           "release it. Nothing was pushed.")
 
 
-def check_lock(lhpc: Path, runner=run, python=PYTHON, clock=None) -> str:
-    """The lock check: the summary line, or CheckFailed on a difference or on any failure."""
-    text = _committed_lock(lhpc)
+def check_lock(lhpc: Path, runner=run, python=PYTHON, clock=None, ref: str = "main") -> str:
+    """The lock check on LHPC's `ref` checkout: the summary line, or CheckFailed on a difference
+    or on any failure."""
+    text = _committed_lock(lhpc, ref)
     clock = clock or Clock()
     exe, version = interpreter(python, runner, clock)
     remedy = REMEDY
@@ -197,9 +198,9 @@ def check_lock(lhpc: Path, runner=run, python=PYTHON, clock=None) -> str:
                                   fenced(r.stderr, LOCK_DIFF_MAX))
         regenerated = lock_entries(_read(out, "the regenerated lock"))
     if committed != regenerated:
-        diff = "\n".join(difflib.unified_diff(committed, regenerated, f"{LOCK} (main)",
+        diff = "\n".join(difflib.unified_diff(committed, regenerated, f"{LOCK} ({ref})",
                                               f"{LOCK} (regenerated)", lineterm=""))
-        raise CheckFailed(f"{LOCK} on main is not what its pyproject resolves to",
+        raise CheckFailed(f"{LOCK} on {ref} is not what its pyproject resolves to",
                           remedy, fenced(diff, LOCK_DIFF_MAX))
     return f"{LOCK} is current (compiled with {exe}, Python {version})."
 

@@ -462,7 +462,8 @@ def _pins_output() -> dict:
     `${{ }}` in a `run:`). Untrusted: the job ran third-party build code."""
     result = os.environ.get("PINS_RESULT", "")
     if result != "success":
-        raise Stop("plan", f"the token-free `pins` job did not succeed ({result or 'no result'}).",
+        raise Stop("plan", f"the `pins` job (no release token) did not succeed "
+                   f"({result or 'no result'}).",
                    "Read its log, then re-run. Nothing was pushed.", code="pins-job")
     try:
         out = json.loads(os.environ.get("PINS", ""))
@@ -516,7 +517,7 @@ def stage_pins(ctx: Ctx) -> int:
             try:
                 clock = pins.Clock()                   # one bound for both checks
                 out["summary"] = [
-                    pins.check_lock(lhpc, clock=clock),
+                    pins.check_lock(lhpc, clock=clock, ref=base_ref()),
                     pins.check_constraints(lhpc, manifest_p.read_text(), moved, clock=clock)]
             except pins.CheckFailed as exc:
                 out["stop"] = {"observed": exc.observed, "next_action": exc.next_action,
@@ -2753,7 +2754,8 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
                      "This attempt stays open. Inspect the rolling release by hand."))
         att.notes.append(f"index restored for {stacks}")
     if noop:
-        att.notes.append(("left in the history (a new composition, or nothing published): "
+        att.notes.append(("no change in the history (withdrawn above, a new composition, or "
+                          "nothing published): "
                           if att.binary_index == "index-v3.json" else "already at the snapshot: ")
                          + ", ".join(sorted(noop)))
 
@@ -2762,7 +2764,8 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
         git("push", "-q", "origin", "--delete", att.branch, cwd=lhpc, check=False)
     att.state = "restored"
     ctx.save_attempt(number, att)
-    ctx.summary("attempt restored: index back, candidate branch deleted, nothing released.")
+    index = "index back" if att.binary_index != "index-v3.json" else "index history reconciled"
+    ctx.summary(f"attempt restored: {index}, candidate branch deleted, nothing released.")
     # ONLY here: the index holds no unproven entry of this attempt, so a hold now describes a
     # composition that exists.
     # Keep the attempt issue open while recovery records the hold and
@@ -2771,7 +2774,8 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
     if att.unresolved:
         # Left open: the hold or incident has no retry run; a retry is owed, or a person
         # settles the attempt.
-        ctx.summary("\nThis attempt stays OPEN: a hold was written and its retry is still owed.")
+        ctx.summary("\nThis attempt stays OPEN: it records a hold or an incident that no retry "
+                    "run has claimed; a retry is owed, or a person settles it.")
         return 0
     ctx.bot_gh.update_issue(BOT, number, state="closed")
     return 0

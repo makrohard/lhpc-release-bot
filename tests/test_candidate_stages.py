@@ -526,6 +526,37 @@ def _plan(ctx, monkeypatch, out, result="success"):
         return stop
 
 
+def test_a_rehearsal_lock_check_names_the_ref_it_checked(origin, tmp_path, monkeypatch):
+    """A rehearsal plans from `LHPC_REF`, so the lock the `pins` job checks is that ref's: a
+    difference must name it, never `main`."""
+    side = tmp_path / "side"
+    git("clone", "-q", str(origin), str(side), cwd=tmp_path)
+    git("config", "user.email", "t@example.invalid", cwd=side)
+    git("config", "user.name", "t", cwd=side)
+    write(side, "requirements.txt", LOCK_OLD)
+    git("add", "-A", cwd=side)
+    git("commit", "-q", "-m", "the lock", cwd=side)
+    git("push", "-q", "origin", "HEAD:refs/heads/rehearsal/x", cwd=side)
+    monkeypatch.setenv("LHPC_REF", "rehearsal/x")
+
+    def pip(argv, cwd=None, timeout=900):            # the interpreter probe and the pip calls
+        if argv[1:2] == ["-c"]:
+            return subprocess.CompletedProcess(argv, 0, "/usr/bin/python3.13\n3.13.5 (main)\n", "")
+        if "compile" in argv:
+            Path(argv[argv.index("--output-file") + 1]).write_text(LOCK_NEW)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    real_check_lock = cli.pins.check_lock
+    _stub_plan(monkeypatch, MOVES)
+    monkeypatch.setattr(cli.pins, "check_lock",                  # the real check, faked pip
+                        lambda lhpc, **kw: real_check_lock(lhpc, runner=pip, **kw))
+    work = tmp_path / "plan"
+    work.mkdir()
+    stop = json.loads(run_pins_job(_Ctx(origin, work), monkeypatch))["stop"]
+    assert stop, "the changed lock was not reported"
+    assert "rehearsal/x" in stop["observed"] and "(rehearsal/x)" in stop["detail"]
+    assert "on main" not in stop["observed"] and "(main)" not in stop["detail"]
+
+
 def test_the_plan_writes_only_the_checked_entries_of_the_pins_lock(tmp_path, monkeypatch):
     lhpc, ctx, good = _pins_plan(tmp_path, monkeypatch)
     assert isinstance(_plan(ctx, monkeypatch, good), _Reached)
