@@ -1892,8 +1892,7 @@ def _release_case_problems(junit: bytes, required) -> tuple:
 
     Both lists block a release — every caller concatenates them — but they are not the same
     statement. `unreadable` means this bot could not look; `red` means it looked and a
-    required case did not pass. Only the second is grounds to tell a maintainer a composition
-    is broken, or to blame an upstream project for it.
+    required case did not pass.
 
     At most one of the two is ever non-empty: reading has to succeed before there is anything to
     judge. Callers rely on that — a non-empty `red` is by itself proof that the evidence was
@@ -2633,7 +2632,7 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
             "This attempt stays open. Somebody else released that version; decide by hand what "
             "should happen to this attempt's candidate."))
 
-    # ---- settle every writer this attempt started, BEFORE touching anything -------------
+    # ---- settle or flag every possible publisher BEFORE touching anything ---------------
     unsettled = []
     # A publish may have started for these, but no run id was recorded, so there is none to
     # cancel or wait for. Silence about them is not evidence, and "no build is running now" is not
