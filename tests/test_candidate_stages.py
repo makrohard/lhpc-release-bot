@@ -187,6 +187,7 @@ def test_a_retry_that_proved_its_held_baseline_tells_the_incident(origin, tmp_pa
     """Nothing else moved, so the retry proves the held baseline only. A pass settles the parent
     and must say so on the incident; a failure says it through the stop report, not here."""
     ctx = _retry_run(origin, tmp_path, monkeypatch, HELD)
+    # Stand in for the baseline proof run; this test checks only what the incident is told.
     monkeypatch.setattr(cli, "_verify_baseline", lambda c, frozen, ref: (verdict, {}))
     if verdict == "passed":
         assert cli.stage_plan(ctx) == 0
@@ -205,6 +206,7 @@ def test_a_planned_retry_remembers_the_incident_it_answers_for(origin, tmp_path,
     """A hand-run `finish` later carries no retry inputs and the parent may be closed by then:
     the record the plan writes must name the incident by itself."""
     ctx = _retry_run(origin, tmp_path, monkeypatch, MOVES)
+    # Isolate plan persistence from parent validation and retry claiming.
     monkeypatch.setattr(cli, "_check_parent", lambda c, frozen: None)
     monkeypatch.setattr(cli, "_claim_the_retry", lambda c: None)
     assert cli.stage_plan(ctx) == 0
@@ -221,11 +223,14 @@ def test_a_planned_retry_remembers_the_incident_it_answers_for(origin, tmp_path,
     assert told == [(42, "Retry 5000: released")]
 
 
+@pytest.mark.parametrize("token", ["t" * 20, ""])
 def test_a_retry_without_its_incident_is_refused_before_anything_moves(origin, tmp_path,
-                                                                        monkeypatch):
+                                                                        monkeypatch, token):
     """`retry_of` alone skips the one-retry claim and would settle the parent where no report
     can find the incident. The plan refuses it first."""
     ctx = _retry_run(origin, tmp_path, monkeypatch, MOVES, incident=0)
+    ctx.token = token
+    # Let an absent guard reach the candidate push without a parent fixture.
     monkeypatch.setattr(cli, "_check_parent", lambda c, frozen: None)
     monkeypatch.setattr(cli, "_claim_the_retry", lambda c: None)
     with pytest.raises(cli.Stop) as stop:
@@ -572,6 +577,7 @@ def test_a_rehearsal_without_a_lock_is_reported_against_its_own_ref(origin, tmp_
     for name, value in (("graywolf_version", ""), ("meshtastic_web", ("", "")),
                         ("meshtastic_cli", "")):
         monkeypatch.setattr(cli.mf, name, lambda text, v=value: v)
+    # Isolate the lock finding from unrelated degradation checks.
     monkeypatch.setattr(cli, "_degraded", lambda *a, **k: None)
     work = tmp_path / "plan"
     work.mkdir()

@@ -1048,9 +1048,9 @@ def _check_parent(ctx: Ctx, frozen) -> None:
     if missing:
         raise Stop("plan", "the hold this retry was sent to prove is not in the policy: "
                    f"{', '.join(missing)}.",
-                   "Thawed, or never written (the incident says which). A run proving a "
-                   "composition nobody holds is not evidence; re-run the ordinary release "
-                   "instead.")
+                   "Thawed, or never written. Check the parent attempt and its "
+                   "incident, if any. Re-run `recover` if the hold is still owed, "
+                   "or settle the parent before running an ordinary release.")
 
 
 def _parent_ref(ctx: Ctx) -> str:
@@ -2754,8 +2754,8 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
                      "This attempt stays open. Inspect the rolling release by hand."))
         att.notes.append(f"index restored for {stacks}")
     if noop:
-        att.notes.append(("no change in the history (withdrawn above, a new composition, or "
-                          "nothing published): "
+        att.notes.append(("no further history change needed (withdrawn above, a new "
+                          "composition, or nothing published): "
                           if att.binary_index == "index-v3.json" else "already at the snapshot: ")
                          + ", ".join(sorted(noop)))
 
@@ -2765,7 +2765,7 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
     att.state = "restored"
     ctx.save_attempt(number, att)
     index = "index back" if att.binary_index != "index-v3.json" else "index history reconciled"
-    ctx.summary(f"attempt restored: {index}, candidate branch deleted, nothing released.")
+    ctx.summary(f"attempt restored: {index}, nothing released.")
     # ONLY here: the index holds no unproven entry of this attempt, so a hold now describes a
     # composition that exists.
     # Keep the attempt issue open while recovery records the hold and
