@@ -47,12 +47,12 @@ track = "tip"
 track = "tip"
 
 [source."src/MeshCom-Firmware"]
-track = "tip"
-why = "upstream develops on `dev`; its tags lag the branch by design"
+track = "manual"
+why = "held at the 0.16.13 pin by his word 12-14 (B1) after bot run 49403256703 failed on the new openhop-core route fields; back to tip next week after the field check"
 
 [source."src/openhop-core"]
-track = "tip"
-why = "openHop's `dev` is the active line; `main` carries the PyPI releases and is not equivalent"
+track = "manual"
+why = "held at the 0.16.13 pin by his word 12-14 (B1) after bot run 49403256703 failed on the new openhop-core route fields; back to tip next week after the field check"
 
 [source."src/openhop-repeater"]
 track = "tip"
