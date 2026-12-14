@@ -124,12 +124,11 @@ class _Ctx:
         return {"number": 41}
 
 
-@pytest.fixture
-def planned(origin, tmp_path, monkeypatch):
-    """stage_plan run for 0.3.7 with three moves; the stubs stand for the upstream scan and LHPC's checks."""
+def _stub_plan(monkeypatch, found):
+    """The stubs that stand for the upstream scan (it finds `found`) and LHPC's checks."""
     def edit(text, moved, web):
         return text.replace('"a"', '"b"')
-    monkeypatch.setattr(cli, "_findings", lambda *a, **k: (MOVES, None))
+    monkeypatch.setattr(cli, "_findings", lambda *a, **k: (found, None))
     monkeypatch.setattr(cli, "tag_problems", lambda *a, **k: [])
     monkeypatch.setattr(cli, "_degraded", lambda *a, **k: None)
     monkeypatch.setattr(cli, "edit_manifest", edit)
@@ -138,6 +137,12 @@ def planned(origin, tmp_path, monkeypatch):
     monkeypatch.setattr(cli.pins, "check_lock", lambda *a, **k: "lock ok")
     monkeypatch.setattr(cli.pins, "check_constraints", lambda *a, **k: "constraints ok")
     monkeypatch.setattr(cli, "binary_rebuilds", lambda *a, **k: [])
+
+
+@pytest.fixture
+def planned(origin, tmp_path, monkeypatch):
+    """stage_plan run for 0.3.7 with three moves."""
+    _stub_plan(monkeypatch, MOVES)
     work = tmp_path / "plan"
     work.mkdir()
     ctx = _Ctx(origin, work)
@@ -156,6 +161,57 @@ def test_stage_plan_pushes_the_moves_then_the_changelog_section_alone(planned, o
     top = git("show", f"{cand}:CHANGELOG.md", cwd=origin).split("## ")[1]
     assert top.startswith("0.3.7") and top.count("\n- ") == len(MOVES)
     assert [ref for _, ref in planned.dispatched] == [att.branch]      # LHPC CI, on the candidate
+
+
+def _retry_run(origin, tmp_path, monkeypatch, found, incident=42):
+    """A retry's plan (parent 100, `incident` from its dispatch) over `found`, with the incident's
+    comments recorded on the ctx."""
+    _stub_plan(monkeypatch, found)
+    work = tmp_path / "plan"
+    work.mkdir()
+    ctx = _Ctx(origin, work)
+    ctx.retry_of, ctx.retry_incident, ctx.said, ctx.run_url = "100", incident, [], "u"
+    ctx.comment = lambda repo, number, body: ctx.said.append((number, body))
+    ctx.comments = lambda repo, number: [{"body": b, "user": {"login": "github-actions[bot]"}}
+                                         for n, b in ctx.said if n == number]
+    run_pins_job(ctx, monkeypatch)
+    return ctx
+
+
+HELD = [Finding(key="src/held", track="tip", status="frozen", current="a" * 40)]
+
+
+@pytest.mark.parametrize("verdict", ["passed", "failed"])
+def test_a_retry_that_proved_its_held_baseline_tells_the_incident(origin, tmp_path, monkeypatch,
+                                                                  verdict):
+    """Nothing else moved, so the retry proves the held baseline only. A pass settles the parent
+    and must say so on the incident; a failure says it through the stop report, not here."""
+    ctx = _retry_run(origin, tmp_path, monkeypatch, HELD)
+    monkeypatch.setattr(cli, "_verify_baseline", lambda c, frozen, ref: (verdict, {}))
+    if verdict == "passed":
+        assert cli.stage_plan(ctx) == 0
+    else:
+        with pytest.raises(cli.Stop):
+            cli.stage_plan(ctx)
+    said = [b for n, b in ctx.said if n == 42 and b.startswith("Retry 5000:")]
+    assert "proving the held baseline only" in said[0]
+    if verdict == "passed":
+        assert len(said) == 2 and "passed" in said[-1]
+    else:
+        assert len(said) == 1
+
+
+def test_a_retry_without_its_incident_is_refused_before_anything_moves(origin, tmp_path,
+                                                                        monkeypatch):
+    """`retry_of` alone skips the one-retry claim and would settle the parent where no report
+    can find the incident. The plan refuses it first."""
+    ctx = _retry_run(origin, tmp_path, monkeypatch, MOVES, incident=0)
+    monkeypatch.setattr(cli, "_check_parent", lambda c, frozen: None)
+    monkeypatch.setattr(cli, "_claim_the_retry", lambda c: None)
+    with pytest.raises(cli.Stop) as stop:
+        cli.stage_plan(ctx)
+    assert stop.value.stage == "plan" and "retry_incident" in stop.value.observed
+    assert git("for-each-ref", "refs/heads/pins/", cwd=origin) == ""
 
 
 LOCK_OLD = f"""# LHPC's runtime dependencies (a header pip-compile does not write)

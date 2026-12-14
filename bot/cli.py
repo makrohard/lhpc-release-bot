@@ -641,6 +641,13 @@ def stage_plan(ctx: Ctx) -> int:
     """Check access, refuse an unresolved attempt, read upstream, and (in `full`) push the
     candidate. Everything before the first push happens here, so a run that is going to stop
     stops cheaply."""
+    # First: `retry_of` alone skips the one-retry claim and could settle the parent where no
+    # report finds the incident. Only the automatic dispatch is meant to set them, and it sets
+    # both; a hand dispatch can fill one (release.yml:33-40).
+    if ctx.retry_of and not ctx.retry_incident:
+        raise Stop("plan", "retry_of is set without retry_incident.",
+                   "Nothing was changed. A retry gets both inputs from its automatic dispatch; "
+                   "re-run `recover` for the parent attempt to dispatch one.")
     if not ctx.token:
         raise Stop("observe", "AUTO_RELEASE_TOKEN is not set.",
                    "Add the release token as a repository secret of this repo.",
@@ -786,6 +793,8 @@ def stage_plan(ctx: Ctx) -> int:
                 # Everywhere a record DOES exist, the record decides; see `_settle_parent`.
                 _settle_parent(ctx, Attempt(run_id=ctx.run_id, retry_of=ctx.retry_of),
                                f"held baseline {verdict}", proof=proof)
+            if verdict == "passed":             # the other two are told through their Stop
+                report_retry_outcome(ctx, "held baseline passed; nothing released")
             if verdict == "failed":
                 raise Stop("plan", "the held baseline did not pass.",
                            "Nothing was released. The hold stands; the composition it retains "
@@ -3073,6 +3082,7 @@ def main(argv=None) -> int:
             _remember_report(ctx, *stop.recovery)
         return 1
     except Unreadable as exc:
+        report_retry_outcome(ctx, f"stopped at {args.stage} —\n\n{exc}")
         # An issue wearing the `attempt` label with no record in it. Fail closed, but say the
         # remedy: this reaches EVERY stage, including the two that repair an attempt, and the
         # generic advice ("run recover") cannot work until the label is gone.

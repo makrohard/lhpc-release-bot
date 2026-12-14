@@ -168,6 +168,31 @@ def test_a_retry_comment_keeps_a_fenced_stop_text_in_its_fence(monkeypatch, tmp_
     assert [ln for ln in posted[0].splitlines() if "`" in ln] == ["```", "```"]
 
 
+def test_an_unreadable_record_still_tells_the_retrys_incident(monkeypatch, tmp_path):
+    """A retry that ends on an attempt record it cannot read reports that end on its incident,
+    as every other stop does, rather than leaving the incident waiting on it."""
+    from bot.attempt import Unreadable
+    posted = []
+
+    class Gh:
+        def comment(self, repo, number, body):
+            posted.append((number, body))
+
+    class C:
+        run_id, retry_of, retry_incident, bot_gh, work = "1001", "100", 42, Gh(), tmp_path / "work"
+    monkeypatch.setattr(cli, "Ctx", C)
+    monkeypatch.setattr(cli, "_report_stop", lambda ctx, stop: False)
+
+    def unreadable(ctx):
+        raise Unreadable("an attempt record could not be read (x)")
+    monkeypatch.setattr(cli, "stage_plan", unreadable)
+    assert cli.main(["plan"]) == 1
+    assert len(posted) == 1, "the incident was not told"
+    [(number, said)] = posted
+    assert number == 42 and said.startswith("Retry 1001: stopped at plan")
+    assert "could not be read (x)" in said
+
+
 def test_the_tokens_reach_the_bots_own_steps_only():
     # no workflow-level token, so no action step (checkout, setup-python) holds one
     wf = _release()
