@@ -160,7 +160,7 @@ def test_an_extra_release_input_moves_when_it_tracks_releases():
 def test_an_older_release_than_the_pin_is_a_fault_not_a_downgrade():
     """GitHub lists releases newest-CREATED first, so a hotfix cut on an older line after a
     newer major is the first non-draft entry. A git source gets a hard fault for the same shape
-    (the candidate must descend from the pin); a release source gets the same fault instead of a
+    (the candidate must descend from the pin); a release source gets a fault too instead of a
     downgrade written into the manifest as an ordinary move."""
     f = examine_extra("graywolf", {"kind": "github-release", "repo": "o/r",
                                    "track": "release"}, "0.15.0",

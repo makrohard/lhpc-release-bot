@@ -1,8 +1,9 @@
 """A release that was pushed but never recorded.
 
 The commit point is two writes: an atomic push to GitHub, then a journal write to the attempt
-issue; the job can die between them. When the remote refs say this attempt's release exists,
-the refs are right and the record is what must move.
+issue; the job can die between them. When the remote refs say this attempt's release exists
+and its record's state is still open (not `restored`), the refs are right and the record is
+what must move.
 
 The push is a real `git push --atomic` into a real bare repository and the refs are read back
 with `git`: the case under test is a disagreement between the remote and the journal.
@@ -235,7 +236,7 @@ def test_a_genuinely_unreleased_attempt_is_still_refused(tmp_path):
     assert "never reached the commit point" in str(stop.value.observed)
 
 
-# ---------------------------------------------------------------- the four other cases
+# ---------------------------------------------------------------- the other cases
 
 
 def test_a_binary_publish_attempt_with_the_same_interruption_still_recovers(tmp_path):

@@ -1,4 +1,4 @@
-"""LHPC's Python pins, checked by the token-free `pins` job (bot/pins_check.py).
+"""LHPC's Python pins, checked by the `pins` job (bot/pins_check.py).
 
 A moved checkout installed against `{asset}/<name>-constraints.txt` is resolved against that
 file with pip's own resolver before anything is pushed. The resolver itself is real here: pip
@@ -674,7 +674,7 @@ def test_a_program_that_cannot_start_or_prints_bytes_is_a_failed_call_not_an_exc
 
 
 def test_no_pip_or_git_call_runs_next_to_the_release_token(tmp_path, monkeypatch):
-    # they run third-party code; only the token-free `pins` job may run them
+    # they run third-party code, so never next to the release token
     monkeypatch.setenv("AUTO_RELEASE_TOKEN", "x" * 20)
     box = _Compile(COMPILED)
     with pytest.raises(pc.CheckFailed, match="refuse to run next to the release token"):

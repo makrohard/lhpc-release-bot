@@ -323,7 +323,7 @@ def test_v3_the_publishers_run_field_is_not_part_of_what_the_fragment_states():
 
 def test_v3_the_build_stage_takes_its_own_entry_with_build_run_as_published(tmp_path, monkeypatch):
     """The same through the public path: a green v3 build whose live entry carries the
-    publisher's `build_run` is this attempt's publish, not somebody else's."""
+    publisher's `build_run` counts as published."""
     import json
 
     from bot import cli
@@ -360,7 +360,7 @@ def test_v3_recover_leaves_a_new_composition_where_it_is():
 
 def test_v3_recover_stops_when_our_build_replaced_a_published_composition():
     """The one case history cannot absorb: a rebuild of a composition an older controller already
-    selects replaced that controller's proven entry, and there is no v3 rollback."""
+    selects replaced that controller's proven entry, and there is no v3 restore."""
     from bot.cli import reconcile_v3
     old = v3entry("8")
     mine = v3entry("6", published="2026-10-16T09:00:00Z")          # same pins, same inputs
@@ -529,8 +529,8 @@ def test_v3_a_snapshot_of_keys_gives_the_verdicts_of_a_snapshot_of_entries(ours,
 # ------------------------------------------------ recovery: an unproven attempt's OWN v3 entries
 # An entry is the attempt's own only when its `build_run` is the recorded build run's id AND
 # attempt and it agrees with the fragment. An unproven attempt withdraws its own entries
-# (rollback-binary withdraw-v3), reads them back gone, and then reconciles with ONLY those own
-# entries, so a same-file entry of another publisher is a conflict, never ours.
+# (rollback-binary withdraw-v3), reads them back gone, and then reconciles with ONLY the own
+# entries still live, so a same-file entry of another publisher is a conflict, never ours.
 
 CAND = "c" * 40
 BUILD = {"id": 777, "workflow": 9, "attempt": 1, "sha": "d" * 40}
@@ -633,7 +633,7 @@ class _RecoverCtx:
 
 
 def _own(sha="6", run="777.1", **over):
-    """This attempt's meshtastic build as the index holds it: a new composition."""
+    """A meshtastic build as the index holds it: by default this attempt's run 777.1."""
     e = dict(v3entry(sha, pin="2", inputs="3"), **over)
     if run is not None:
         e["build_run"] = run

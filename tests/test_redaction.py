@@ -33,7 +33,7 @@ def test_a_credential_inside_a_url_goes_even_when_it_is_not_ours():
 
 def test_the_git_error_that_carries_the_clone_url_is_already_scrubbed(
         _token, monkeypatch, tmp_path):
-    """A clone that fails names the URL it was given: that error is scrubbed."""
+    """A clone that exits non-zero names the URL it was given: that error is scrubbed."""
     from bot import cli
 
     class Failed:

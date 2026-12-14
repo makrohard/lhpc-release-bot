@@ -1,6 +1,6 @@
-"""LHPC's Python pins, checked by the token-free `pins` job before publication.
+"""LHPC's Python pins, checked by the `pins` job before publication.
 
-The lock check: `requirements.txt` on `main` must be what its pyproject resolves to on the
+The lock check: `requirements.txt` must be what its pyproject resolves to on the
 interpreter the image runs. It is regenerated outside the checkout and compared by CONTENT — per
 requirement (name, version, environment marker, hashes) — so the file's own header and where
 pip-tools puts the build backend are layout, not a difference. The bot rewrites it only through
@@ -83,7 +83,7 @@ class Clock:
 
     def call(self, runner, argv, cwd=None):
         # Every pip and git call of these checks runs third-party code (a build backend, a
-        # setup.py). They run in the token-free `pins` job; next to the release token they refuse.
+        # setup.py). They run in the `pins` job; next to the release token they refuse.
         if os.environ.get("AUTO_RELEASE_TOKEN"):
             raise CheckFailed("the Python pin checks refuse to run next to the release token",
                               "Run them only in the token-free `pins` job (release.yml).")
@@ -317,8 +317,8 @@ def lock_finding(name: str, rule: dict, lhpc: Path, new: list, remote, fault: st
                       notes=newer_majors(new, remote), **base)
 
 
-# The refreshed lock comes from the token-free `pins` job, where third-party build code ran, so
-# the job that holds the token reads it as untrusted: only the libraries already locked, at
+# The refreshed lock comes from the `pins` job, where third-party build code ran, so the job
+# that holds the release token reads it as untrusted: only the libraries already locked, at
 # their committed majors and markers, at a plain release version (PEP 440 public form), each
 # with sha256 hashes. Anything else is a hand item (REMEDY).
 VERSION = re.compile(r"[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?")
@@ -559,7 +559,7 @@ def _release(text: str):
 def _excludes(req: str, pin: str) -> bool:
     """True only when `req` provably excludes the version `pin` (`name==X`) fixes: one
     clause rules it out, comparing plain release numbers (`1.9` = `1.9.0`). A pre-release, a
-    wildcard or anything else is not proven, so the caller gives the generic stop."""
+    wildcard or anything else is not proven."""
     pinned = CLAUSE.fullmatch(pin[NAME.match(pin).end():].split(";", 1)[0])
     v = _release(pinned[2]) if pinned and pinned[1] == "==" else None
     spec = re.sub(r"^\[[^\]]*\]", "", req[NAME.match(req).end():].split(";", 1)[0].strip())
@@ -594,7 +594,7 @@ def resolve(python: str, reqs: list, constraints: Path, tmp: Path, extra=(), run
 def check_constraints(lhpc: Path, manifest_text: str, moved, runner=run, python=PYTHON,
                       clock=None) -> str:
     """The constraints check. `moved` = the findings that move (key = source path, candidate,
-    remote). Returns the summary line; raises CheckFailed on a conflict or a failure to judge."""
+    remote). Returns the summary; raises CheckFailed on a conflict or a failure to judge."""
     by_path = {f.key: f for f in moved}
     todo = [g for g in governed(manifest_text) if g.checkout in by_path]
     if not todo:

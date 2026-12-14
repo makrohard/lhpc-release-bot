@@ -383,7 +383,7 @@ def test_a_dev_that_conflicts_gets_the_candidate_itself_as_the_pull_request(plan
 
 
 
-# ---- the token-free `pins` job and the plan that reads its output as untrusted -------------------
+# ---- the `pins` job and the plan that reads its output as untrusted ------------------------------
 
 def _h(c: str) -> str:
     return "sha256:" + c * 64

@@ -66,10 +66,10 @@ class Attempt:
     candidate_sha: str = ""     # the release commit
     branch: str = ""
     dev_sha: str = ""           # dev as this run captured it
-    index_snapshot: dict = field(default_factory=dict)   # the binary index before any publish
-    published: dict = field(default_factory=dict)        # stack -> the entry THIS run published
-    dispatched: list = field(default_factory=list)       # stacks a publish was STARTED for
-    runs: dict = field(default_factory=dict)             # name -> {id, workflow, attempt, sha}
+    index_snapshot: dict = field(default_factory=dict)   # taken from the index before any publish
+    published: dict = field(default_factory=dict)        # unit -> the entry THIS build produced
+    dispatched: list = field(default_factory=list)       # units a publish may have started for
+    runs: dict = field(default_factory=dict)             # name -> its `record_run` record
     image_tag: str = ""
     integration: str = ""       # "" | "fast-forward" | "pr:<number>" | "already-on-dev"
     # Which stack the failure NAMED, if any, and what was held for it. The failing stage records
@@ -77,8 +77,8 @@ class Attempt:
     moved_keys: list = field(default_factory=list)       # policy keys this run set out to move
     regression: list = field(default_factory=list)       # stack ids the evidence blamed
     evidence: str = ""                                   # where that attribution came from
-    frozen: list = field(default_factory=list)           # policy keys this run actually held
-    incident: int = 0           # the auto-freeze issue that carries the hold
+    frozen: list = field(default_factory=list)           # policy keys the hold covers
+    incident: int = 0           # the auto-freeze issue
     retry_run: str = ""         # the ONE retry run: its claim on the incident, or its result
     retry_of: str = ""          # the parent run id, when this run IS the one retry
     # The controller ref this attempt was planned from ("main" for every real release). Recorded,
@@ -109,7 +109,7 @@ class Attempt:
     @property
     def unresolved(self) -> bool:
         # A restored attempt that wrote a hold still owes that hold's retry. `incident` too, not only
-        # `frozen`: the incident is opened before the policy is pushed, so a run lost in between
+        # `frozen`: the incident is recorded before the policy is pushed, so a run lost in between
         # leaves an owed retry while `frozen` is still empty.
         return (self.state in OPEN_STATES
                 or bool((self.frozen or self.incident) and not self.retry_run))

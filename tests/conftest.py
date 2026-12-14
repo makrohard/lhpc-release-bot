@@ -12,7 +12,7 @@ def _in_the_release_workflow(monkeypatch):
 
 
 def run_pins_job(ctx, monkeypatch, lhpc=None):
-    """The token-free `pins` job before `stage_plan`, as in the workflow: the real `stage_pins`
+    """The `pins` job before `stage_plan`, as in the workflow: the real `stage_pins`
     on its OWN checkout (another job, another clone) with the same fakes: a copy of `lhpc`, or,
     without one, the ctx's own clone into a work dir of its own. Its one output reaches the plan
     through env (`PINS`, `PINS_RESULT`). Returns that output (JSON)."""

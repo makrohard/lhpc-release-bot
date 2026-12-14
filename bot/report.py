@@ -1,4 +1,4 @@
-"""What a run says about itself: the summary it always writes, and the issue it files when a
+"""What a run says about itself: the summary it writes, and the issue it files when a
 release run stops.
 
 The rule for both: the parts that cost nothing are never omitted, and the parts that need

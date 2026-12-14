@@ -179,7 +179,7 @@ def test_merge_back_stays_idempotent_on_the_stale_dev_case():
 
 def test_the_result_always_ends_with_a_newline():
     """The caller reads `dev` through a helper that strips trailing whitespace, so the text
-    arriving here has usually lost its final newline; the result still ends with one, or every
+    arriving here has usually lost its final newline; the result still ends with one, or a
     merge-back pull request shows `\\ No newline at end of file`."""
     for stripped in (DEV_NOT_MOVED.rstrip(), DEV.rstrip()):
         for version in ("0.3.15", "0.3.6", "0.0.1"):

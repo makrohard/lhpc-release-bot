@@ -146,7 +146,7 @@ def test_a_labelled_issue_with_no_readable_record_is_not_silence():
 
 
 def test_a_mutated_record_must_say_what_it_dispatched():
-    """"Mutated" MEANS a publish was started, so an empty `dispatched` describes something that
+    """"Mutated" MEANS a publish may have started, so an empty `dispatched` describes something that
     cannot have happened; such a record must not validate and then recover as "clean"."""
     att = Attempt(run_id="1", state="mutated", version="0.3.9", base_sha="a" * 40,
                   candidate_sha="b" * 40, branch="pins/x", index_snapshot={"stacks": {}})
@@ -322,7 +322,7 @@ def test_an_unreachable_source_beside_a_move_is_reported_and_the_plan_goes_on(tm
 def test_a_failed_read_after_a_dispatch_keeps_the_run_and_its_identity(tmp_path, monkeypatch,
                                                                        body):
     """A 500 on the first read of a build just started must not lose the dispatch reply's id.
-    The id is recorded at once; workflow, attempt and commit come from the run the wait returns,
+    The id is recorded at once; workflow and commit come from the run the wait returns,
     and are saved before the evidence is judged, so the builder's marker still attributes."""
     from bot import cli
     from bot.gh import GitHubError

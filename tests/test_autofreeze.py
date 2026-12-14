@@ -477,8 +477,7 @@ def test_an_unclaimed_hold_is_dispatched(freeze_ctx):
 
 
 def test_a_hold_written_without_a_retry_leaves_the_attempt_unresolved():
-    """An interrupted freeze: the record holds `frozen` and names no retry run, so it is not
-    settled."""
+    """The record holds `frozen` and names no retry run, so it is not settled."""
     from bot.attempt import Attempt
     att = Attempt(run_id="1", state="restored", frozen=["src/x"])
     assert att.unresolved, "a hold with no retry is an obligation, not a finished attempt"
@@ -757,9 +756,9 @@ def _build_then_recover(tmp_path, monkeypatch, marker):
 
 
 def test_a_builder_that_blamed_the_recipe_becomes_a_hold_in_recovery(tmp_path, monkeypatch):
-    """The marker the builder wrote, kept on the attempt, becomes a real hold when
-    `_auto_freeze` runs on it. Parsing the marker is not the contract —
-    freezing the stack the builder named is."""
+    """The builder's attribution is stored on the attempt and becomes
+    a hold when `_auto_freeze` runs. The test checks the named stack
+    is frozen, not the marker parser."""
     # Bound to the run stage_build actually dispatches in this harness, and to the candidate on
     # the attempt record — evidence that answers for some other execution is refused, which is
     # its own case above.
@@ -919,7 +918,7 @@ def test_a_hold_that_owes_a_retry_keeps_the_attempt_findable():
 
 
 def test_an_incident_without_a_written_hold_still_owes():
-    """The incident is opened BEFORE the policy is pushed: a run lost in between leaves an issue
+    """The incident is recorded BEFORE the policy is pushed: a run lost in between leaves an issue
     saying a retry is owed while `frozen` is empty, and that is not settled."""
     from bot.attempt import Attempt
     assert Attempt(run_id="1", state="restored", incident=99).unresolved
@@ -1059,9 +1058,10 @@ def test_the_plan_claims_its_retry_before_either_branch():
 ])
 def test_where_an_interruption_leaves_the_obligation(stopped_at, frozen, incident, retry_run,
                                                      still_owed):
-    """Every point a freeze can be cut in half, and whether the obligation survives it.
+    """Four points a freeze can be cut in half, and whether the obligation survives it.
 
-    An incident creates a retry obligation even before the policy push. A recorded retry clears it.
+    A recorded incident creates a retry obligation even before the policy push. A recorded retry
+    clears it.
     """
     from bot.attempt import Attempt
     att = Attempt(run_id="100", state="restored", frozen=list(frozen), incident=incident,
@@ -1136,10 +1136,11 @@ class _ChildCtx(_BuildCtx):
 
 
 def test_a_successful_retry_settles_its_parent_and_unblocks_the_next_run(tmp_path):
-    """The lifecycle, asserted from PERSISTED state.
+    """The lifecycle, asserted from persisted state.
 
-    In the child, a claim only says it took the work; its result sets `retry_run`; without it the
-    body stays unresolved and the next ordinary run refuses a hold whose retry already passed.
+    The child claims the retry on the incident; its result settles the parent.
+    Parent recovery can also record that claim as `retry_run`. An unresolved
+    parent blocks the next ordinary release.
     """
     from bot import cli
     store, number, _ = _held_parent_store()
@@ -1533,7 +1534,7 @@ def test_finish_refuses_an_attempt_that_released_nothing(tmp_path, stage):
 
 def _baseline_gh_invalid(*, head_sha=None, conclusion="failure", junit=None, refs=("b" * 40,),
                          red=("test_release_chat",), also_red=()):
-    """A baseline proof whose evidence is RED and, in some way, not to be trusted."""
+    """A baseline proof's evidence, valid and RED by default."""
     from bot import cli
 
     class _Gh(_RedBuilderGh):

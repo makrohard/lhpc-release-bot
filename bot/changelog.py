@@ -98,7 +98,7 @@ def version_order(text: str) -> tuple:
 
 
 def merge_back(dev_changelog: str, patch_section: str, patch_version: str) -> str:
-    """Insert the released patch in VERSION ORDER, wherever that puts it.
+    """Insert the released patch in VERSION ORDER, unless dev already has a section for it.
 
     Insert by version order because dev may already have opened a newer cycle.
     """
@@ -121,7 +121,7 @@ def merge_back(dev_changelog: str, patch_section: str, patch_version: str) -> st
             # Older than everything already there — the end of the file is where it belongs.
             out = dev_changelog.rstrip() + "\n\n" + section.rstrip() + "\n"
     # The caller strips trailing whitespace, so the text usually arrives without its final
-    # newline; without it every merge-back pull request shows `\ No newline at end of file`.
+    # newline; without it a merge-back pull request shows `\ No newline at end of file`.
     return out if out.endswith("\n") else out + "\n"
 
 

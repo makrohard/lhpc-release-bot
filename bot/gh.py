@@ -34,9 +34,9 @@ EXTERNAL_WAITS = (0, 60, 120, 300, 600)
 MAX_RERUNS = 5
 
 
-# A GET that failed on something passing (a 5xx, the network, a cut or garbled reply) is tried
-# again after these waits; POST/PATCH/DELETE never are, because a lost reply may hide a write
-# that happened.
+# A GET sent through `request` that failed on something passing (a 5xx, the network, a cut or
+# garbled reply) is tried again after these waits; POST/PATCH/DELETE never are, because a lost
+# reply may hide a write that happened.
 GET_RETRY_WAITS = (5, 15, 45)
 # A rate limit is a refusal (nothing was done), so any method is sent again once it is over: after
 # its `Retry-After`, else at its `X-RateLimit-Reset`, else after `RATE_LIMIT_FALLBACK_S`. The waits

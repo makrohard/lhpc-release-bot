@@ -597,7 +597,7 @@ def test_the_artifact_download_never_replays_the_credential_at_the_storage_host(
 
 
 def test_every_job_after_release_survives_a_skipped_build():
-    """`build` is SKIPPED on every release that moves no binary-covered pin, and GitHub
+    """`build` is SKIPPED on every release that rebuilds no binary, and GitHub
     propagates a skip down the chain to any job whose `if` keeps the implicit `success()`.
 
     Then the controller is released while `dev` and the image are silently left behind,

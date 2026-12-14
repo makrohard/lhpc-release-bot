@@ -124,7 +124,7 @@ def test_nothing_outside_those_three_files_is_touched(repo):
 
 @pytest.fixture
 def repo_dev_also_changed(tmp_path):
-    """As `repo`, but `dev` has substantive changes of its own in the same two files."""
+    """`dev` has substantive changes of its own in the same two files."""
     r = tmp_path / "repo2"
     r.mkdir()
     git("init", "-q", "-b", "main", ".", cwd=r)
@@ -221,7 +221,7 @@ def repo_dev_not_moved(tmp_path):
     """`dev` still at the last release's version, no cycle opened.
 
     main: 0.3.14 -> the released patch 0.3.15
-    dev:  0.3.14, unchanged — nobody has opened a new cycle since the last release
+    dev:  0.3.14, with a docs-only commit; no new release cycle opened
     """
     r = tmp_path / "repo"
     r.mkdir()
@@ -402,7 +402,8 @@ def test_a_scalar_with_no_version_in_it_advances_and_says_what_it_replaced(repo_
 def test_the_resolution_note_says_nothing_was_inserted_when_nothing_was(repo_dev_not_moved):
     """`merge_back` is idempotent: if `dev` already carries a section for the released version it
     keeps ITS text and inserts nothing. `stage_integrate` prints the resolution note verbatim into
-    the pull-request body, so the note reports what happened, not "inserted in version order"."""
+    the pull request it opens on a clean merge, so the note reports what happened, not "inserted
+    in version order"."""
     from bot import cli
     r, candidate = repo_dev_not_moved
     git("checkout", "-qf", "dev", cwd=r)
