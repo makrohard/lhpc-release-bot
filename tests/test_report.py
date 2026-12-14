@@ -1,7 +1,8 @@
 """What a failure issue says: who stopped, where, and which inputs it was moving.
 
-The issue is what a maintainer reads weeks later. Each case is one way it could mislead: a
-retry reported as "the scheduled run", or an empty Inputs table on a stop after the plan.
+The issue is what a maintainer reads weeks later. The first cases each show one way it could
+mislead: a retry reported as "the scheduled run", or an empty Inputs table on a stop after the
+plan.
 """
 from __future__ import annotations
 

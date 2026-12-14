@@ -581,8 +581,7 @@ class GitHub:
         return self.request("PATCH", f"/repos/{repo}/issues/{number}", fields)
 
     def comments(self, repo: str, number: int) -> list:
-        """Every comment on one issue: where a retry's claim is read. The incident is the shared
-        record, the only place a parent and its child can both see."""
+        """The first 100 issue comments, used to find retry claims and report occurrences."""
         return list(self.get(f"/repos/{repo}/issues/{number}/comments?per_page=100") or [])
 
     def comment(self, repo: str, number: int, body: str) -> dict:

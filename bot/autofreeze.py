@@ -170,13 +170,9 @@ def decide(attributed, moved_keys, manifest_text: str, policy: dict, unattribute
 def freeze_edit(policy_text: str, keys: dict, reason: str, until: str = "") -> str:
     """`policy.toml` with a `freeze` added under each key that has none.
 
-    Written under the key's own `track` line, so the entry still reads as what it tracks with a
-    hold on top. An entry that is already frozen is left exactly as it is: a hold somebody else
-    wrote, for their own reason, is not this run's to overwrite.
-
-    The result is PARSED and compared before it is returned: a textual TOML edit can land somewhere
-    convincing and wrong (a header inside a comment wins the search, the freeze then holds nothing),
-    and an incident that says a pin is held while it moves is the worst outcome this feature has.
+    Existing freeze reasons survive. An expiring hold may have its date renewed.
+    The edited TOML is parsed to verify that each requested hold is in its own
+    entry and its tracking rule is unchanged.
     """
     text = policy_text
     for key in sorted(keys):

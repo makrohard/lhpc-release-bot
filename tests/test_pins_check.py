@@ -1,4 +1,4 @@
-"""LHPC's own Python pins, checked in `prepare` (bot/pins_check.py).
+"""LHPC's Python pins, checked by the token-free `pins` job (bot/pins_check.py).
 
 A moved checkout installed against `{asset}/<name>-constraints.txt` is resolved against that
 file with pip's own resolver before anything is pushed. The resolver itself is real here: pip
@@ -663,7 +663,7 @@ def test_a_call_past_its_bound_is_a_failed_call_not_an_exception(tmp_path):
 
 
 def test_a_program_that_cannot_start_or_prints_bytes_is_a_failed_call_not_an_exception(tmp_path):
-    # a start failure or undecodable output is a failed call, like a timeout
+    # a start failure is a failed call, like a timeout; undecodable bytes are replaced
     r = pc.run([str(tmp_path / "no-such-python3.13"), "-c", "pass"])
     assert r.returncode == 127 and "could not be started" in r.stderr
     r = pc.run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes([0xff, 0xfe]))"])
@@ -829,7 +829,7 @@ def test_a_lock_that_is_not_text_is_the_checks_own_failure(tmp_path):
 
 
 def test_check_lock_fails_when_main_has_no_requirements_txt(tmp_path):
-    """A missing lock stops `prepare`: LHPC `main` carries it."""
+    """A missing requirements.txt raises CheckFailed before compilation."""
     box = _Compile(COMPILED)
     with pytest.raises(pc.CheckFailed, match="LHPC `main` has no requirements.txt"):
         pc.check_lock(tmp_path, runner=box)

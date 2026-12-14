@@ -1,4 +1,4 @@
-"""LHPC's own Python pins, checked in `prepare` before anything is pushed.
+"""LHPC's Python pins, checked by the token-free `pins` job before publication.
 
 The lock check: `requirements.txt` on `main` must be what its pyproject resolves to on the
 interpreter the image runs. It is regenerated outside the checkout and compared by CONTENT — per
@@ -10,9 +10,9 @@ The constraints check: a component whose build installs against
 `{asset}/<name>-constraints.txt` breaks the whole run at prove when its upstream raises a dependency
 floor above what that file pins: pip's ResolutionImpossible there is unattributable. So every moved
 checkout such a step installs is resolved against its constraints file HERE, with pip's own
-resolver, and a conflict stops `prepare`: it names the requirement and the pin when the conflicting
-pair can be proven, otherwise it carries pip's diagnostics. The bot never edits a constraints file:
-raising a floor is a reviewed commit on LHPC's `dev`.
+resolver, and the plan reports a conflict as a `prepare` stop: it names the requirement and the
+pin when the conflicting pair can be proven, otherwise it carries pip's diagnostics. The bot never
+edits a constraints file: raising a floor is a reviewed commit on LHPC's `dev`.
 """
 from __future__ import annotations
 
@@ -422,8 +422,8 @@ def governed(manifest_text: str) -> list:
             runtime = [RUNTIME_SRC.match(a)["path"] for s in steps for a in _pip_install(s)
                        if RUNTIME_SRC.match(a)]
             for argv in steps:
-                # every `-c`, not only the first: MeshChat's step names the node's wheel constraint
-                # (`.venv/...`) before its own file
+                # Skip unrelated constraints, such as MeshChat's node wheel constraint,
+                # and select the first matching asset constraints file.
                 m = next((CONSTRAINTS.match(argv[i + 1]) for i, tok in enumerate(argv[:-1])
                           if tok in ("-c", "--constraint") and CONSTRAINTS.match(argv[i + 1])), None)
                 args = _pip_install(argv)

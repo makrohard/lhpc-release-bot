@@ -81,9 +81,7 @@ def repo(tmp_path):
 
 
 def test_the_hotfix_survives_the_version_resolution(repo):
-    """The counterexample this exists for: writing dev's whole `pyproject.toml` over the
-    candidate's silently reverted the dependency the hotfix raised, and produced a branch that
-    looked cleanly resolved."""
+    """The hotfix dependency change survives version resolution."""
     r, candidate = repo
     _resolve_version_conflicts(r, "0.3.7", candidate)
     text = (r / "pyproject.toml").read_text()
@@ -215,12 +213,12 @@ def test_a_real_collision_is_left_for_a_person(tmp_path):
     assert "pyproject.toml" in unmerged, "a genuine collision was resolved away"
 
 
-# ------------------------------------- the ordinary case, where `dev` has NOT moved at all
+# ------------------------------------- the ordinary case, where `dev` opened no new cycle
 
 
 @pytest.fixture
 def repo_dev_not_moved(tmp_path):
-    """`dev` that has not moved since the last release, the timeline no other fixture has.
+    """`dev` still at the last release's version, no cycle opened.
 
     main: 0.3.14 -> the released patch 0.3.15
     dev:  0.3.14, unchanged — nobody has opened a new cycle since the last release
@@ -260,7 +258,7 @@ def repo_dev_not_moved(tmp_path):
 
 
 def test_a_stale_dev_gets_the_released_version_and_an_ordered_changelog(repo_dev_not_moved):
-    """A stale `dev`, end to end: the released version scalars and the ordered section move
+    """A stale `dev`: the released version scalars and the ordered section move
     together; the controller's own consistency gate (newest changelog section equals the version
     scalar) would reject an ordering-only fix.
     """
@@ -339,14 +337,7 @@ def repo_dev_behind(tmp_path):
 
 
 def test_a_dev_that_is_behind_is_not_mistaken_for_a_newer_cycle(repo_dev_behind):
-    """The trap in comparing `dev` against the BASE instead of the released version.
-
-    Here `dev` (0.3.14) differs from the base (0.3.15) — but because it is BEHIND, not ahead.
-    Reading that difference as "dev opened its own cycle" left the scalars at 0.3.14 under a
-    0.3.16 changelog section, which is the inconsistency the whole resolution exists to remove,
-    and reported it as "dev's own newer cycle kept". Comparing against the released version is
-    right in all three cases: ahead, level, and behind.
-    """
+    """Compare dev with the release because a difference from the base can mean dev is behind."""
     from bot import cli
     r, candidate = repo_dev_behind
     resolved = cli._resolve_version_conflicts(r, "0.3.16", candidate)

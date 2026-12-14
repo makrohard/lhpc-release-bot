@@ -1,8 +1,7 @@
 """One API call that fails: which failures are tried again, and which are not.
 
-Every stage waits on GitHub, and one 500, one rate limit or one cut reply must not end it: in a
-four-hour proof wait that rolls a green candidate back. A read is tried again; a write never is,
-because a lost reply may hide a write that happened.
+Transient read failures are retried. A rate-limit refusal permits retrying
+any method. A lost write reply may hide a completed write, so it is not retried.
 """
 from __future__ import annotations
 

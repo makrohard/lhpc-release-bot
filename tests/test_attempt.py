@@ -411,8 +411,7 @@ def test_the_build_stage_run_twice_dispatches_one_build(tmp_path, monkeypatch):
 
 
 def test_a_record_built_from_a_full_history_index_stays_small(tmp_path, monkeypatch):
-    """The record lives in an issue body, which GitHub caps at 65,536 characters: the index-v3
-    history must not grow it with every attempt."""
+    """A full index-v3 fixture produces an attempt body below 10,000 characters."""
     import json
 
     from bot import cli
@@ -693,7 +692,7 @@ def test_an_index_entry_naming_no_target_stops_the_build_before_any_dispatch(mon
     assert not [e for e in ctx.log if e[0] == "dispatch"]
 
 
-# ---- a run blocked by an unresolved attempt settles the oldest of them by itself ----
+# ---- the plan selects the oldest blocking attempt for recovery ----
 
 def test_a_plan_blocked_by_open_attempts_names_the_oldest_before_it_stops(tmp_path, monkeypatch):
     """The recover job of the same run takes the id the plan wrote; it must be written BEFORE the

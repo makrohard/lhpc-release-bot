@@ -122,8 +122,7 @@ OLD_NAMED_IMAGES = ("loraham-lhpc-lite.img.xz", "loraham-lhpc-desktop.img.xz",
 
 
 def test_images_of_another_version_or_with_the_old_names_are_not_this_release():
-    """The image file names carry the release version, and the old version-less names stopped:
-    a complete set for 0.3.6, or the old names with all their evidence, is not image 0.3.7."""
+    """Only image names carrying the requested release version satisfy the gate."""
     of_0_3_6 = [n.replace("0.3.7", "0.3.6") for n in EVIDENCE_0_3_7]
     assert any("lhpc-pi-headless-0.3.7.img.xz" in p
                for p in image_problems("v0.3.7", CAND, OK_RUN, release(of_0_3_6), GOOD_TAG))

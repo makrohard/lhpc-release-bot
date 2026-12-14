@@ -136,8 +136,7 @@ def test_bullets_name_the_component_the_range_and_the_consumers():
 
 # --------------------------------------------------- dev that has NOT opened a new cycle
 
-# The ordinary case, and the one every earlier fixture missed: `dev` has not moved since the last
-# release, so its first section is the OLD released one rather than a newer unreleased cycle.
+# A dev branch without a new cycle starts with the last released section.
 DEV_NOT_MOVED = """# Changelog
 
 ## 0.3.14
@@ -151,8 +150,7 @@ DEV_NOT_MOVED = """# Changelog
 
 
 def test_a_patch_lands_above_a_stale_dev_section_not_below_it():
-    """`dev` at 0.3.14, releasing 0.3.15: the new section goes above the older first heading,
-    never after it, which gives `0.3.14, 0.3.15, 0.3.13`."""
+    """Releasing 0.3.15 on stale dev gives 0.3.15, 0.3.14, 0.3.13."""
     out = merge_back(DEV_NOT_MOVED, "- kiss + bridge", "0.3.15")
     order = [line[3:].strip() for line in out.splitlines() if line.startswith("## ")]
     assert order == ["0.3.15", "0.3.14", "0.3.13"], f"out of order: {order}"

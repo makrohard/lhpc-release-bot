@@ -206,7 +206,7 @@ def test_a_no_binary_release_that_lost_its_checkpoint_is_recovered_as_released(t
 
 
 def test_after_that_recovery_the_ordinary_finish_completes_the_owed_work(tmp_path):
-    """After that recovery, the real integration stage completes the owed work: it must
+    """After that recovery, the real integration stage does the owed `dev` integration: it must
     actually fast-forward `dev` on the real remote, not merely get past the guard.
     """
     remote, att, _ = _interrupted_release(tmp_path)
@@ -263,8 +263,8 @@ def test_recovery_on_an_advanced_record_regresses_nothing(tmp_path):
 
     ctx = _Ctx(remote, att)
     assert cli.stage_recover(ctx, "100") == 0
-    # Recovery is re-runnable by an operator who is not sure it took: running it twice must be
-    # indistinguishable from running it once.
+    # Recovery is re-runnable by an operator who is not sure it took: a second run keeps the
+    # same state and evidence.
     again = _Ctx(remote, ctx.stored())
     assert cli.stage_recover(again, "100") == 0
     att = again.stored()

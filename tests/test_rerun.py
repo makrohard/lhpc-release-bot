@@ -389,7 +389,7 @@ def test_the_time_spent_classifying_counts_against_the_bound(clock):
     assert got["run_attempt"] == 1 and "rerun" not in got
 
 
-# ---- the one re-run mechanism: typed external transfer failures ----
+# ---- the `external` re-run reason: typed transfer failures ----
 
 from bot.cli import external_whats  # noqa: E402
 

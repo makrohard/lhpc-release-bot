@@ -437,8 +437,9 @@ def test_a_failing_case_with_no_marker_is_named_as_unattributed():
 # ------------------------------------------------------------------ resume, and the one child
 
 def test_a_hold_already_in_the_policy_resumes_instead_of_failing(freeze_ctx, monkeypatch):
-    """A run that pushed the hold and then died leaves `freeze_edit` nothing to change: the
-    resume finishes instead of failing on "nothing to commit", and reports the hold as written."""
+    """A run that pushed the hold and then died finds a clean tree (faked `git status`): the
+    resume finishes instead of failing on "nothing to commit" and never reports the hold NOT
+    written."""
     from bot import cli
 
     bot_dir = freeze_ctx.clone("o/lhpc-release-bot")
@@ -461,9 +462,7 @@ def test_a_hold_already_in_the_policy_resumes_instead_of_failing(freeze_ctx, mon
 
 
 def test_a_retry_already_claimed_is_not_dispatched_again(freeze_ctx):
-    """The parent asks the INCIDENT, not its own note: it cannot tell a dispatch it never sent
-    from one whose reply it lost, and a sentinel written before the POST made every resume
-    believe a child existed — leaving a real hold, no child, and nothing owed by anybody."""
+    """The incident claim prevents a duplicate retry when the dispatch reply is lost."""
     from bot import cli
     freeze_ctx.gh.comment_log.append(f"{af.CLAIM}9001 — retrying with the hold in place.")
     cli._auto_freeze(freeze_ctx, 5, _att())
@@ -478,8 +477,8 @@ def test_an_unclaimed_hold_is_dispatched(freeze_ctx):
 
 
 def test_a_hold_written_without_a_retry_leaves_the_attempt_unresolved():
-    """An interrupted freeze: the policy holds and the incident says a retry is owed, so the
-    record is not settled."""
+    """An interrupted freeze: the record holds `frozen` and names no retry run, so it is not
+    settled."""
     from bot.attempt import Attempt
     att = Attempt(run_id="1", state="restored", frozen=["src/x"])
     assert att.unresolved, "a hold with no retry is an obligation, not a finished attempt"
@@ -758,8 +757,8 @@ def _build_then_recover(tmp_path, monkeypatch, marker):
 
 
 def test_a_builder_that_blamed_the_recipe_becomes_a_hold_in_recovery(tmp_path, monkeypatch):
-    """The marker the builder wrote survives the stage boundary in the attempt
-    record and becomes a real hold when recovery runs. Parsing the marker is not the contract —
+    """The marker the builder wrote, kept on the attempt, becomes a real hold when
+    `_auto_freeze` runs on it. Parsing the marker is not the contract —
     freezing the stack the builder named is."""
     # Bound to the run stage_build actually dispatches in this harness, and to the candidate on
     # the attempt record — evidence that answers for some other execution is refused, which is
@@ -967,7 +966,7 @@ def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatc
 
 
 def test_recovery_leaves_an_attempt_open_while_it_still_owes_a_retry(tmp_path, monkeypatch):
-    """End to end through the real `stage_recover` and real issue state: an attempt closed with
+    """Through the real `stage_recover`, issue state in a fake store: an attempt closed with
     an unclaimed retry would be out of reach of every later lookup."""
     from bot import cli
     from bot.attempt import Attempt
@@ -1062,10 +1061,7 @@ def test_where_an_interruption_leaves_the_obligation(stopped_at, frozen, inciden
                                                      still_owed):
     """Every point a freeze can be cut in half, and whether the obligation survives it.
 
-    The two that matter are the middle rows. The incident is opened BEFORE the policy is pushed,
-    so a run lost in between has already told a reader that a retry is owed — and a record that
-    called that settled left a real hold with nobody answering for it. The last row is the only
-    way an attempt stops owing: a child took the work.
+    An incident creates a retry obligation even before the policy push. A recorded retry clears it.
     """
     from bot.attempt import Attempt
     att = Attempt(run_id="100", state="restored", frozen=list(frozen), incident=incident,
@@ -1142,7 +1138,7 @@ class _ChildCtx(_BuildCtx):
 def test_a_successful_retry_settles_its_parent_and_unblocks_the_next_run(tmp_path):
     """The lifecycle, asserted from PERSISTED state.
 
-    A claim only says a child took the work. The terminal result sets `retry_run`; without it the
+    In the child, a claim only says it took the work; its result sets `retry_run`; without it the
     body stays unresolved and the next ordinary run refuses a hold whose retry already passed.
     """
     from bot import cli
@@ -1267,10 +1263,7 @@ def test_an_unrecorded_execution_field_refuses_rather_than_passes():
 
 
 def test_the_frozen_only_branch_is_actually_driven(tmp_path, monkeypatch):
-    """The frozen-only call path, driven for real with the GitHub surface faked at the seam and
-    nothing else: `_verify_baseline` dispatches at the ref, never a commit SHA, and the proof
-    comes back for the parent's record.
-    """
+    """Baseline verification dispatches at the ref and returns the execution record."""
     from bot import cli
 
     seen = {}
@@ -1427,7 +1420,7 @@ def _released_child(store, *, run_id="200", retry_of="100"):
 class _FinishCtx(_BuildCtx):
     """A HAND-RUN `finish`: an attempt id and nothing else.
 
-    The automatic dispatch carries `retry_of` and `retry_incident`; an operator repairing an
+    The retry's full run carries `retry_of` and `retry_incident`; an operator repairing an
     interrupted release does not, and cannot be expected to reconstruct them.
     """
 
@@ -1587,12 +1580,7 @@ def _baseline_gh_invalid(*, head_sha=None, conclusion="failure", junit=None, ref
     ("the baseline ref moved while the proof was in flight", {"refs": ("b" * 40, "c" * 40)}),
 ])
 def test_red_evidence_from_an_untrustworthy_run_is_unproven_not_failed(tmp_path, what, kwargs):
-    """Precedence, not a majority vote.
-
-    Each of these carries genuinely RED evidence — a failed lane job, a red required case — AND a
-    reason the evidence cannot answer for the held composition: the verdict is `unproven`, never
-    `failed`.
-    """
+    """Invalid or unreadable evidence takes precedence over a failed lane."""
     from bot import cli
     ctx = _BuildCtx(tmp_path, b"")
     ctx.gh = _baseline_gh_invalid(**kwargs)
@@ -1614,9 +1602,7 @@ def test_the_controls_still_settle(tmp_path):
 
 
 def test_a_doubly_red_baseline_is_failed_not_unproven(tmp_path):
-    """A broken held baseline: the release lane red AND the ordinary `testlab` job red with it
-    (the same source breaks both). That is failed, not unproven: an unproven parent never
-    settles and blocks every later release.
+    """Failure of both the release lane and an ordinary required job is measured.
 
     A required job that ran on this commit and concluded failure IS a measurement. It names no
     stack — which is why it still bars an attribution in `stage_prove` — but the question here is

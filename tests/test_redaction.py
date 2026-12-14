@@ -1,7 +1,7 @@
 """No credential may reach anything this bot writes.
 
-The whole chain, with a dummy token: the clone URL embeds the credential, git repeats the
-failing command in its error, and the catch-all handler puts that error into a public issue.
+The whole chain, with a dummy token: the clone URL embeds the credential, our `git()` repeats
+the failing command in its error, and the catch-all handler puts that error into a public issue.
 These cases hold each link shut.
 """
 from __future__ import annotations

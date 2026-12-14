@@ -38,8 +38,7 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 # What each state's record must carry for a recovery to be possible from it alone.
 REQUIRED = {
     "prepared": ("run_id", "version", "base_sha", "candidate_sha", "branch"),
-    # `dispatched` too: "mutated" means a publish was started; without the list such a record
-    # would recover as "clean", as if nothing was published.
+    # Without dispatched, a publish with no recorded result could recover as clean.
     "mutated": ("run_id", "version", "base_sha", "candidate_sha", "branch", "index_snapshot",
                 "dispatched"),
     "released": ("run_id", "version", "base_sha", "candidate_sha"),
@@ -72,24 +71,23 @@ class Attempt:
     dispatched: list = field(default_factory=list)       # stacks a publish was STARTED for
     runs: dict = field(default_factory=dict)             # name -> {id, workflow, attempt, sha}
     image_tag: str = ""
-    integration: str = ""       # "" | "fast-forward" | "pr:<number>"
-    # Which stack the failure NAMED, if any, and what was held for it. Recorded by the stage
-    # that saw the failure, acted on only after recovery has confirmed the index is back.
+    integration: str = ""       # "" | "fast-forward" | "pr:<number>" | "already-on-dev"
+    # Which stack the failure NAMED, if any, and what was held for it. The failing stage records
+    # `regression` and `evidence`; recovery, once the index is confirmed back, records the hold.
     moved_keys: list = field(default_factory=list)       # policy keys this run set out to move
     regression: list = field(default_factory=list)       # stack ids the evidence blamed
     evidence: str = ""                                   # where that attribution came from
     frozen: list = field(default_factory=list)           # policy keys this run actually held
     incident: int = 0           # the auto-freeze issue that carries the hold
-    retry_run: str = ""         # the ONE child this attempt dispatched, claimed before sending
+    retry_run: str = ""         # the ONE retry run: its claim on the incident, or its result
     retry_of: str = ""          # the parent run id, when this run IS the one retry
     # The controller ref this attempt was planned from ("main" for every real release). Recorded,
     # not re-read from the environment nor derived from SHAs: a rehearsal stays one whoever
     # re-enters it, even when its branch points at main's commit.
     base_ref: str = "main"
     notes: list = field(default_factory=list)
-    # The outcome a stopped recovery last reported (its note without the failed run's url). Every
-    # scheduled run re-recovers a blocked attempt; only a changed outcome is reported again. Empty
-    # = never reported.
+    # Last recorded recovery outcome, excluding the failed run's URL.
+    # An equal outcome suppresses another report.
     last_report: str = ""
     # The moved findings as the plan saw them (key, current, candidate, …): the Inputs table of a
     # report written after the plan, when the stage that stops no longer has the findings.

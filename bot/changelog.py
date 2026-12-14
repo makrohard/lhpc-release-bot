@@ -100,13 +100,7 @@ def version_order(text: str) -> tuple:
 def merge_back(dev_changelog: str, patch_section: str, patch_version: str) -> str:
     """Insert the released patch in VERSION ORDER, wherever that puts it.
 
-    This is the ONE conflict resolved automatically, because it is the one that is guaranteed:
-    a cycle starts by bumping the version on `dev`, so `dev` and a patch from `main` always
-    collide on the changelog heading and on the two version scalars. Everything else is a real
-    conflict and belongs in a pull request.
-
-    Version order, not "after the first heading": `dev`'s first section may be a newer cycle
-    (`0.4.0` sorts above the patch) or still the last released one (`0.3.14` sorts below it).
+    Insert by version order because dev may already have opened a newer cycle.
     """
     section = f"## {patch_version}\n\n{patch_section.strip()}\n\n"
     headings = list(HEADING.finditer(dev_changelog))

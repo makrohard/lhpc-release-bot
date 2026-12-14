@@ -476,9 +476,8 @@ def test_the_lane_job_name_is_the_one_the_workflow_declares():
 
 
 def test_only_the_lane_may_be_an_outcome_and_only_when_it_failed():
-    """Only a failed lane is an outcome. A job that is not the lane going red must suppress
-    attribution, and a CANCELLED lane must too — pytest still writes its JUnit on interrupt, so a
-    cancelled run publishes a partial file with a marked failure in it."""
+    """Among required jobs, only lane failure contributes to outcome.
+    Cancellation and other jobs' failures prevent attribution."""
     identity, offlane, outcome = _split(conclusion="failure",
                                        jobs={LANE_JOB: {"conclusion": "failure"}})
     assert outcome and not identity and not offlane
@@ -601,10 +600,10 @@ def test_every_job_after_release_survives_a_skipped_build():
     """`build` is SKIPPED on every release that moves no binary-covered pin, and GitHub
     propagates a skip down the chain to any job whose `if` keeps the implicit `success()`.
 
-    Then the controller is released and the image cut while `dev` is silently left behind,
-    because `integrate` never ran. Every job after `release` therefore needs a status function,
-    `!cancelled()` rather than `always()`, so a cancelled run does not fast-forward `dev` or
-    close an attempt behind the operator's back.
+    Then the controller is released while `dev` and the image are silently left behind,
+    because `integrate` never ran. `integrate`, `image` and `finalize` therefore need a status
+    function, `!cancelled()` rather than `always()`, so a cancelled run does not fast-forward
+    `dev` or close an attempt behind the operator's back.
     """
     import re
     from pathlib import Path
@@ -625,13 +624,7 @@ def test_every_job_after_release_survives_a_skipped_build():
 
 
 def test_the_held_baseline_is_dispatched_at_a_ref_not_a_commit():
-    """`workflow_dispatch` resolves a branch or a tag and refuses a bare commit with
-    `No ref found for: …`. Dispatching the captured SHA meant the frozen-only proof could not
-    start — which only showed the first time that branch ran against real GitHub, because every
-    test here fakes the dispatch.
-
-    The binding is unaffected: the run is still checked against the SHA captured before it.
-    """
+    """`workflow_dispatch` requires a branch or tag. The captured SHA binds the resulting proof."""
     import inspect
 
     from bot import cli

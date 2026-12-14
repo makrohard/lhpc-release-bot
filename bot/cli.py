@@ -961,13 +961,7 @@ def _graywolf_sums(version: str) -> dict:
 
 
 def _verify_baseline(ctx: Ctx, frozen, ref: str) -> tuple:
-    """Prove the held baseline once, on ONE named commit, and report. Mutates nothing.
-
-    The ref comes from the parent's own record, never from this run's environment, so a retry
-    dispatched by hand cannot prove a composition its parent never held. The commit is captured
-    first, the required-case contract is read AT it, and the run is checked by the same identity
-    rules: right SHA, right workflow, right attempt, required jobs green.
-    """
+    """Prove the captured head of the supplied ref and return the verdict and run record."""
     held = ", ".join(f.key for f in frozen) or "nothing"
     baseline = ctx.gh.ref(LHPC, f"heads/{ref}")
     if not baseline:
@@ -1058,15 +1052,10 @@ def _parent_ref(ctx: Ctx) -> str:
 
 
 def _settle_parent(ctx: Ctx, att: Attempt, outcome: str, proof: dict | None = None) -> None:
-    """Hand the retry obligation back with its TERMINAL result, and close the parent.
+    """Record the retry outcome and close the parent if resolved.
 
-    Runs when the child's own outcome is known, never at claim time: a child cancelled straight
-    after claiming must leave the obligation with somebody. Identity comes from the child's RECORD
-    (`att.retry_of`, `att.run_id`), never from this dispatch, so a hand-run `finish` that supplies
-    only an attempt id still settles the parent.
-
-    The hold and its incident are untouched: they are lifted by hand, and a settled hold must not
-    keep blocking unrelated releases.
+    Use the supplied attempt's identity. A frozen-only retry supplies its
+    dispatch identity because it has no persisted child record.
     """
     if not att.retry_of:
         return
@@ -1117,9 +1106,7 @@ def report_retry_outcome(ctx: Ctx, outcome: str, att: Attempt | None = None) -> 
     if not retry_of:
         return
     run_id = att.run_id if att else ctx.run_id
-    # EVERYTHING here is suppressed, the lookup included: this runs from the `Stop` and
-    # `BaseException` handlers in `main`, and `open_attempts()` raises by design on a corrupt
-    # record. A report that cannot be delivered stays silent rather than replace the diagnosis.
+    # Suppress lookup and reporting exceptions so the original failure remains visible.
     with contextlib.suppress(Exception):        # never turn a report into the run's own failure
         incident = ctx.retry_incident
         if not incident:
@@ -1355,8 +1342,8 @@ def reconcile(dispatched, ours: dict, live: dict, snapshot: dict) -> tuple:
     return restore, noop, conflicts
 
 
-# A publish UNIT is one stack built for one target. The Pi's unit keeps the bare stack name, so
-# a record written before targets existed, and the index.json path, mean what they always meant.
+# A publish UNIT is one stack built for one target.
+# A bare stack name denotes the Pi target, including in records without explicit targets.
 PI_TARGET = "aarch64-trixie"
 
 
@@ -1453,7 +1440,7 @@ def published_first(stacks: dict, stack: str, entry: dict) -> bool:
 
 def reconcile_v3(dispatched, ours: dict, live: dict, snapshot: dict) -> tuple:
     """index-v3.json, per stack a publish was started for: (no-op, conflict). There is no restore:
-    the history keeps every other composition, and there is no v3 rollback.
+    the history keeps every other composition; an unproven attempt's own entries leave it first.
 
       no-op     nothing reached the index (live is the snapshot), or our entry is a NEW
                 composition: only a controller with exactly these pins and inputs selects it
@@ -1822,7 +1809,7 @@ def _run_problems(ctx: Ctx, att: Attempt, name: str, rec: dict, run: dict,
       required job going red. Something really is broken; the release lane just did not say so,
       and it names no stack.
     * `outcome` is the one thing an attributed regression is expected to produce: this run, or
-      the lane job itself, concluded failure because its cases failed.
+      the lane job itself, concluded `failure`.
 
     `offlane` stays apart from `identity`: it blocks ATTRIBUTION (freezing an upstream pin for
     someone else's breakage blames the innocent) while still counting as a measured negative when
@@ -2066,8 +2053,8 @@ def stage_integrate(ctx: Ctx) -> int:
     git("fetch", "-q", "origin", "dev", cwd=lhpc)
     dev_now = ctx.gh.ref(LHPC, "heads/dev")
     if dev_now != att.base_sha and ctx.gh.is_ancestor(LHPC, att.candidate_sha, dev_now):
-        # It already happened and the record did not survive to say so: the remote decides, since a
-        # re-applied cherry-pick commits nothing and the attempt could never close.
+        # It already happened and the record did not survive to say so: the remote decides, not a
+        # re-applied cherry-pick.
         att.state = "integrated" if att.state == "released" else att.state
         att.integration = "fast-forward"
         att.notes.append("dev already contains the release")
@@ -2165,10 +2152,8 @@ def _merge_but_for_the_scalar(repo: Path, path: str, candidate: str, set_version
     `base` is the attempt's base: the candidate is two commits over it, so `<candidate>^` (the
     default, for a one-commit candidate) is no longer the merge base.
 
-    The version line is the ONE thing the two sides always disagree about, and the caller decides
-    it (`version`: whichever version is genuinely newer). The scalar is set to that answer on all
-    three sides before merging, so it leaves the merge and git decides the rest, which neither side
-    may lose.
+    Set all three version scalars to the caller's choice before merging
+    the remaining changes.
     """
     try:
         sides = [set_version(git("show", f"{ref}:{path}", cwd=repo), version)
@@ -2205,13 +2190,8 @@ def _resolve_version_conflicts(repo: Path, version: str, candidate: str, base: s
     resolved = []
     dev_version = cl.current_version(git("show", "origin/dev:pyproject.toml", cwd=repo))
 
-    # dev's scalar is compared with the version being RELEASED, not the base (dev differs from the
-    # base whenever the previous merge-back PR is unmerged, the ordinary state). dev NEWER = a cycle
-    # a person opened (0.4.0): kept. Otherwise it is older and takes the release's: the controller
-    # gates that the newest changelog section equals the version scalar.
-    # `version_order`, not `version_tuple`: a person's scalar may carry a pre-release marker
-    # (`0.4.0rc1` IS a newer cycle), and a raise here, after the commit point, would leave a release
-    # standing with no integration branch.
+    # Keep dev's scalar only when its numeric version is newer than the release.
+    # Otherwise use the release, including when dev's scalar cannot be ordered.
     try:
         keep = cl.version_order(dev_version) > cl.version_order(version)
     except ValueError:
@@ -2351,9 +2331,7 @@ def image_file(variant: str, version: str) -> str:
 
 
 def image_evidence(variants, version: str) -> tuple:
-    """Every asset of release `version` that carries `variants`: each image with its evidence,
-    the desktop slimming report, and the release-wide files; nothing else belongs there. The images
-    publisher's `assemble` step writes all of them and refuses to publish without any."""
+    """Required release assets, including the slimming report when desktop is present."""
     return (*(image_file(v, version) for v in variants),
             *(image_file(v, version) + ".sha256" for v in variants),
             *(f"provenance-{v}.json" for v in variants),
@@ -2772,8 +2750,7 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
     # was written and a retry that is owed, and a job lost midway must leave that readable.
     _auto_freeze(ctx, number, att)      # mutates `att`: the hold, the incident, the claim
     if att.unresolved:
-        # A hold was written and its retry is not claimed: the issue stays open (`open_attempts`
-        # reads OPEN issues) until a child claims it or somebody settles it by hand.
+        # Keep an owed retry reachable through the open attempt issue.
         ctx.summary("\nThis attempt stays OPEN: a hold was written and its retry is still owed.")
         return 0
     ctx.bot_gh.update_issue(BOT, number, state="closed")
@@ -2869,8 +2846,7 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
             # never to overwrite: the other edit may be a hold of their own.
             git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=bot)
         else:
-            # The hold is ALREADY there: a previous run of this recovery wrote it and then died
-            # (`freeze_edit` changed nothing), so committing would fail with "nothing to commit".
+            # The requested holds already exist. An empty commit would fail.
             print(f"the hold on {', '.join(sorted(keys))} is already in policy.toml; resuming")
     except (RuntimeError, ValueError) as exc:
         ctx.bot_gh.update_issue(BOT, incident, body=body + "\n\n**The hold was NOT written**: "
