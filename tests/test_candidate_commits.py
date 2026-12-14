@@ -2,7 +2,7 @@
 
 LHPC's house rules cap a commit at two changelog bullets unless it changes CHANGELOG.md alone,
 inside its top section (the release section, written once). A candidate that put the moves and the
-section in one commit failed CI for every release with more than two moves. Real git, real history.
+section in one commit fails CI for every release with more than two moves. Real git, real history.
 """
 from __future__ import annotations
 

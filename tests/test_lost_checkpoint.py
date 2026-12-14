@@ -177,7 +177,7 @@ def _interrupted_release(tmp_path, **over):
     return remote, ctx.stored(), ctx
 
 
-# ---------------------------------------------------------------- the defect itself
+# ------------------------------------------- a release pushed but never recorded
 
 
 def test_a_no_binary_release_that_lost_its_checkpoint_is_recovered_as_released(tmp_path):

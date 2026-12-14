@@ -126,7 +126,7 @@ def test_a_first_attempt_that_lost_its_runner_is_re_run_once_and_judged_on_attem
 
 
 @pytest.mark.parametrize("failed", [
-    # the 0.12.2 image build: lite never got a runner, publish-tag ran after it and refused
+    # an image build: lite never got a runner, publish-tag ran after it and refused
     [job("build (lite)", "cancelled", 0, jid=1, completed="T20"),
      job("publish-tag", "failure", jid=2, started="T21", completed="T30")],
     # two dependants, both started once the lost job had ended

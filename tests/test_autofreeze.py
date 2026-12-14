@@ -941,8 +941,8 @@ def test_only_the_designated_retry_passes_its_parents_block():
 
 
 def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatch):
-    """Driven through the REAL `Ctx.open_attempts`, because issue STATE is what it reads: an
-    attempt with a written hold and an unclaimed retry is not closed."""
+    """Driven through the REAL `Ctx.open_attempts`, because issue STATE is what it reads: a
+    closed attempt is invisible to it, however unresolved its body."""
     from bot import cli
     from bot.attempt import Attempt
 
@@ -1267,12 +1267,9 @@ def test_an_unrecorded_execution_field_refuses_rather_than_passes():
 
 
 def test_the_frozen_only_branch_is_actually_driven(tmp_path, monkeypatch):
-    """The call path nothing covered.
-
-    Two defects hid here in a row: `_verify_baseline` dispatched a commit SHA, which
-    `workflow_dispatch` refuses, and later its caller passed the wrong number of arguments
-    entirely — 231 tests stayed green through both, because no test ever entered this branch.
-    So this one calls it, with the GitHub surface faked at the seam and nothing else.
+    """The frozen-only call path, driven for real with the GitHub surface faked at the seam and
+    nothing else: `_verify_baseline` dispatches at the ref, never a commit SHA, and the proof
+    comes back for the parent's record.
     """
     from bot import cli
 
@@ -1593,10 +1590,8 @@ def test_red_evidence_from_an_untrustworthy_run_is_unproven_not_failed(tmp_path,
     """Precedence, not a majority vote.
 
     Each of these carries genuinely RED evidence — a failed lane job, a red required case — AND a
-    reason the evidence cannot answer for the held composition. Reading the verdict as
-    `outcome or red` alone let the red half win, so the bot reported a held composition as broken
-    on the strength of a run that never answered for it, and discharged a retry that had measured
-    nothing. Each half had a test; the combination did not.
+    reason the evidence cannot answer for the held composition: the verdict is `unproven`, never
+    `failed`.
     """
     from bot import cli
     ctx = _BuildCtx(tmp_path, b"")

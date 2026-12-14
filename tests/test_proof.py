@@ -149,8 +149,8 @@ def test_a_failed_case_is_reported_even_if_the_job_was_green():
 
 
 def test_a_renamed_case_no_longer_satisfies_the_gate():
-    """The counterexample the count could not see: the same NUMBER of cases, one of them
-    replaced, so a stack silently stopped being proved while the lane stayed green."""
+    """The counterexample a count cannot see: the same NUMBER of cases, one of them replaced,
+    so a stack would silently stop being proved while the lane stays green."""
     cases = [*ALL[:-1], case("test_release_something_else")]
     unreadable, red = _release_case_problems(junit(cases), REQUIRED_CASES)
     assert not unreadable, "readable evidence that omits a case is a finding about the lane"

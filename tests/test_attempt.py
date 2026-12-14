@@ -432,7 +432,7 @@ def test_a_record_built_from_a_full_history_index_stays_small(tmp_path, monkeypa
                 "inputs": {stack: f"{n + 4:064x}"}, "published_at": "2026-11-10T03:51:59Z"}
     index = {"schema": 3, "stacks": {s: [v3(s, 10 * i + k) for k in range(6)]
                                      for i, s in enumerate(("meshtastic", "meshcom", "daemon"))}}
-    assert len(json.dumps(index, indent=2)) > 25_000          # about the size #73 embedded
+    assert len(json.dumps(index, indent=2)) > 25_000  # about the size of a full index-v3 history
     monkeypatch.setenv("BINARY_STACK", "meshtastic")
     monkeypatch.setattr(cli, "MANIFEST", "m.toml")
     monkeypatch.setattr(cli.up, "load_policy", lambda p: BUILD_POLICY)

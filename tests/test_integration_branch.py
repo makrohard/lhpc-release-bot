@@ -120,9 +120,8 @@ def test_nothing_outside_those_three_files_is_touched(repo):
 
 
 # --- the other direction: what DEV changed must survive too --------------------------------
-# The previous resolver rebuilt each file from the candidate's own content. That kept the
-# hotfix's change (above) and silently dropped dev's, which is the same defect facing the other
-# way. A merge has to survive both, and has to still refuse when the remainder really collides.
+# Dev's own changes in the same files survive the version resolution too (a merge, never a file
+# rebuilt from the candidate), and a real collision is still left conflicted for a person.
 
 
 @pytest.fixture
