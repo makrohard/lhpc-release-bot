@@ -862,6 +862,7 @@ def stage_plan(ctx: Ctx) -> int:
     att = Attempt(run_id=ctx.run_id, state="prepared", version=version, base_sha=base_sha,
                   candidate_sha=candidate, branch=branch, dev_sha=dev_sha,
                   moved_keys=[f.key for f in moved], retry_of=ctx.retry_of,
+                  retry_incident=ctx.retry_incident,
                   base_ref=base_ref(), inputs=[asdict(f) for f in moved],
                   binary_index=binary_index,
                   notes=[f"moves: {', '.join(f.key for f in moved)}"])
@@ -1121,10 +1122,12 @@ def report_retry_outcome(ctx: Ctx, outcome: str, att: Attempt | None = None) -> 
     run_id = att.run_id if att else ctx.run_id
     # Suppress lookup and reporting exceptions so the original failure remains visible.
     with contextlib.suppress(Exception):        # never turn a report into the run's own failure
-        incident = ctx.retry_incident
+        # A hand-run `finish` carries no retry inputs: the child's record names the incident it
+        # claimed, even after recovery closed the parent.
+        incident = ctx.retry_incident or (att.retry_incident if att else 0)
         if not incident:
-            # A hand-run `finish` carries no retry inputs. The parent's own record names the
-            # incident it opened.
+            # A record from before this field: the open parent's record names the incident it
+            # opened.
             parent = next((a for _n, a in ctx.open_attempts() if a.run_id == retry_of), None)
             incident = parent.incident if parent else 0
         if incident:

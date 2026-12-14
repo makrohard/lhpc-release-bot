@@ -81,6 +81,7 @@ class Attempt:
     incident: int = 0           # the auto-freeze issue
     retry_run: str = ""         # the ONE retry run: its claim on the incident, or its result
     retry_of: str = ""          # the parent run id, when this run IS the one retry
+    retry_incident: int = 0     # the parent's incident this retry claimed (its dispatch input)
     # The controller ref this attempt was planned from ("main" for every real release). Recorded,
     # not re-read from the environment nor derived from SHAs: a rehearsal stays one whoever
     # re-enters it, even when its branch points at main's commit.

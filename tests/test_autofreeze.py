@@ -1408,12 +1408,14 @@ def test_a_required_case_the_lane_reported_red_is_a_measured_failure(tmp_path):
 # ------------------------------------------------- the repair path, not the happy path
 
 
-def _released_child(store, *, run_id="200", retry_of="100"):
+def _released_child(store, *, run_id="200", retry_of="100", retry_incident=0):
     """A child that RELEASED and owes nothing — the state `finish` is pointed at."""
     from bot import cli
     child = Attempt(run_id=run_id, retry_of=retry_of, state="image-published",
                     version="0.3.15", base_sha="b" * 40, candidate_sha="d" * 40,
                     integration="pr", image_tag="v0.3.15")
+    if retry_incident:
+        child.retry_incident = retry_incident   # as the plan records it from its dispatch
     number = store.create_issue(cli.BOT, f"attempt {run_id}", child.to_body(), [cli.LABEL])
     return number["number"], child
 
@@ -1638,6 +1640,22 @@ def test_a_hand_run_finish_still_tells_the_incident_what_happened(tmp_path):
     assert any("Retry 200:" in b and "released" in b for b in said), \
         f"the incident must be told, with the CHILD's id, not the finish run's: {said}"
     assert not any("Retry 900:" in b for b in said), "never the finish run's own id"
+
+
+def test_a_hand_run_finish_after_the_parent_closed_still_tells_the_incident(tmp_path):
+    """Recovery closes the parent once its retry claimed the hold. A later hand-run `finish` of
+    that retry finds no open parent; the child's own record names the incident instead."""
+    from bot import cli
+    store, parent_number, parent = _held_parent_store()
+    store.update_issue(cli.BOT, parent_number, state="closed")
+    _released_child(store, retry_incident=parent.incident)
+    ctx = _FinishCtx(tmp_path, store, "200")
+
+    cli.stage_finalize(ctx)
+
+    said = [c["body"] for c in store.comments(cli.BOT, parent.incident)]
+    assert any("Retry 200:" in b and "released" in b for b in said), \
+        f"the incident must be told although its parent is closed: {said}"
 
 
 # ---- the hold a BUILD failure writes, its expiry, and its thaw ----

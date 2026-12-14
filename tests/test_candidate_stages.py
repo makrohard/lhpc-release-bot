@@ -60,7 +60,7 @@ def origin(tmp_path):
 
 
 class _Ctx:
-    token, retry_of, run_id, attempt_id = "t" * 20, "", "5000", "5000"
+    token, retry_of, retry_incident, run_id, attempt_id = "t" * 20, "", 0, "5000", "5000"
 
     def __init__(self, origin: Path, work: Path, mode="full", att=None):
         self.origin, self.work, self.mode, self.version = origin, work, mode, ""
@@ -199,6 +199,26 @@ def test_a_retry_that_proved_its_held_baseline_tells_the_incident(origin, tmp_pa
         assert len(said) == 2 and "passed" in said[-1]
     else:
         assert len(said) == 1
+
+
+def test_a_planned_retry_remembers_the_incident_it_answers_for(origin, tmp_path, monkeypatch):
+    """A hand-run `finish` later carries no retry inputs and the parent may be closed by then:
+    the record the plan writes must name the incident by itself."""
+    ctx = _retry_run(origin, tmp_path, monkeypatch, MOVES)
+    monkeypatch.setattr(cli, "_check_parent", lambda c, frozen: None)
+    monkeypatch.setattr(cli, "_claim_the_retry", lambda c: None)
+    assert cli.stage_plan(ctx) == 0
+    record = Attempt.from_body(ctx.att.to_body())
+    told = []
+
+    class Bare:                                 # a run with no retry inputs and no open parent
+        retry_of, retry_incident, run_id = "", 0, "900"
+
+        def open_attempts(self):
+            return []
+        bot_gh = type("Gh", (), {"comment": lambda s, repo, n, body: told.append((n, body))})()
+    cli.report_retry_outcome(Bare(), "released", record)
+    assert told == [(42, "Retry 5000: released")]
 
 
 def test_a_retry_without_its_incident_is_refused_before_anything_moves(origin, tmp_path,
