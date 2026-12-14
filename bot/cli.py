@@ -1045,10 +1045,11 @@ def _check_parent(ctx: Ctx, frozen) -> None:
                    "parent and let the next scheduled run start from the new base.")
     missing = [k for k in parent.frozen if k not in {f.key for f in frozen}]
     if missing:
-        raise Stop("plan", "the hold this retry was sent to prove is not in the policy any "
-                   f"more: {', '.join(missing)}.",
-                   "Somebody thawed it. A run proving a composition nobody holds is not "
-                   "evidence; re-run the ordinary release instead.")
+        raise Stop("plan", "the hold this retry was sent to prove is not in the policy: "
+                   f"{', '.join(missing)}.",
+                   "Thawed, or never written (the incident says which). A run proving a "
+                   "composition nobody holds is not evidence; re-run the ordinary release "
+                   "instead.")
 
 
 def _parent_ref(ctx: Ctx) -> str:
@@ -2838,6 +2839,10 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
         ctx.summary(f"\nno automatic hold: {refusal}")
         return
 
+    # The record owes the retry BEFORE any issue says so: a run lost after the issue write must
+    # leave a record that still blocks the next release, not one that reads as settled.
+    att.frozen = sorted(keys)
+    ctx.save_attempt(number, att)
     incident = af.already_open(ctx.bot_gh.open_issues(BOT, af.LABEL), att.regression)
     until = _hold_until(HOLD_DAYS)
     body = rp.incident(att, keys, ctx.run_url, until=until)
@@ -2847,9 +2852,8 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
         incident = ctx.bot_gh.create_issue(
             BOT, af.incident_title(att.regression), body, [af.LABEL])["number"]
 
-    # Written down BEFORE the policy is touched. From here on this attempt owes a retry, and a
-    # job lost between this save and the push must leave that readable — the issue already
-    # asserts it.
+    # Written down BEFORE the policy is touched: a job lost between this save and the push leaves
+    # a record that names the incident asserting the owed retry.
     att.incident = incident
     ctx.save_attempt(number, att)
 
@@ -2874,11 +2878,8 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
                    "The attempt is recovered and nothing was released. Apply the freeze by "
                    "hand, or re-run once the policy is settled.") from None
 
-    # Written down BEFORE the dispatch. A job lost between here and the dispatch must leave a
-    # record that says the hold stands and a retry is owed — the alternative is an incident
-    # asserting a retry that nobody ever started.
-    att.frozen, att.incident = sorted(keys), incident
-    ctx.save_attempt(number, att)
+    # The record already names the hold and its incident (saved above): a job lost before the
+    # dispatch leaves an owed retry.
     ctx.bot_gh.update_issue(BOT, incident, body=body + "\n\nThe hold is written. A retry is "
                             "owed; re-run `recover` for this attempt if none is linked below.")
     ctx.summary(f"\nHeld {', '.join(att.regression)} and recorded incident #{incident}.")

@@ -343,6 +343,27 @@ def test_the_hold_is_recorded_before_the_retry_is_dispatched(freeze_ctx):
     assert len(sent) == 1 and sent[0]["retry_of"] == "100" and sent[0]["retry_incident"]
 
 
+def test_the_record_owes_the_retry_before_any_incident_says_so(freeze_ctx):
+    """The incident's body says a retry is owed. A run lost right after writing it must leave a
+    record that still blocks the next release, so the hold is in the record first."""
+    from bot import cli
+    gh, first_write = freeze_ctx.bot_gh, []
+    create, update = gh.create_issue, gh.update_issue
+
+    def creating(*a, **k):
+        first_write.append(freeze_ctx.saved[-1][1] if freeze_ctx.saved else None)
+        return create(*a, **k)
+
+    def updating(*a, **k):
+        first_write.append(freeze_ctx.saved[-1][1] if freeze_ctx.saved else None)
+        return update(*a, **k)
+    gh.create_issue, gh.update_issue = creating, updating
+    cli._auto_freeze(freeze_ctx, 5, _att())
+    assert first_write, "no incident was written"
+    assert first_write[0] == ["src/meshcore-cli", "src/openhop-core"], \
+        "the incident said a retry is owed before the record held the hold"
+
+
 def test_the_retry_carries_the_parent_so_it_cannot_retry_again(freeze_ctx):
     from bot import cli
     cli._auto_freeze(freeze_ctx, 5, _att())

@@ -109,9 +109,9 @@ class Attempt:
 
     @property
     def unresolved(self) -> bool:
-        # A restored attempt that wrote a hold still owes that hold's retry. `incident` too, not only
-        # `frozen`: the incident is recorded before the policy is pushed, so a run lost in between
-        # leaves an owed retry while `frozen` is still empty.
+        # A restored attempt that holds still owes that hold's retry. `frozen` is saved before the
+        # incident is written and before the policy is pushed, so a run lost after it leaves the
+        # retry owed; `incident` alone covers records written before that order.
         return (self.state in OPEN_STATES
                 or bool((self.frozen or self.incident) and not self.retry_run))
 
