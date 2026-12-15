@@ -55,7 +55,8 @@ track = "manual"
 why = "held at the 0.16.13 pin by his word 12-14 (B1) after bot run 49403256703 failed on the new openhop-core route fields; back to tip next week after the field check"
 
 [source."src/openhop-repeater"]
-track = "tip"
+track = "manual"
+why = "held at the 0.16.13 pin with openhop-core by his word 12-15 (B2): its newest needs the newer openhop-core; back to tip next week with it"
 
 [source."src/meshcore-webui"]
 track = "tip"
