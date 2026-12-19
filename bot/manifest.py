@@ -317,9 +317,10 @@ PIP_PINS = {"sbapp": ("sbapp", "sbapp"),
 
 
 def pip_version(manifest_text: str, package: str) -> str:
-    """The one version every install requirement `"<package>==<version>"` names. The template of a
-    recorded input (`"sbapp=={value}"`) is none."""
-    found = set(re.findall(rf'"{re.escape(package)}==([^"{{}}]+)"', manifest_text))
+    """The one version every build step that installs `<package>==<version>` names."""
+    found = {arg.partition("==")[2] for st in tomllib.loads(manifest_text).get("stack", [])
+             for c in st.get("component", []) for step in c.get("build_steps", [])
+             for arg in step.get("argv", []) if arg.startswith(f"{package}==")}
     if len(found) != 1:
         raise Unreadable(f"the manifest installs no single version of {package} "
                          f"({', '.join(sorted(found)) or 'none'})")
@@ -334,6 +335,8 @@ def set_pip_pin(manifest_text: str, package: str, old: str, new: str, build_inpu
     text = manifest_text.replace(f'"{package}=={old}"', f'"{package}=={new}"')
     text = re.sub(rf"(?i)(?<![\w.-])({re.escape(package)} ){re.escape(old)}(?!\.?\w)",
                   lambda m: m[1] + new, text)
+    if pip_version(text, package) != new:
+        raise ValueError(f"an install line of {package} {old} could not be edited")
     return set_build_input(text, build_input, old, new) if build_input else text
 
 

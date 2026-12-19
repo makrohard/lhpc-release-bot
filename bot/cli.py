@@ -375,9 +375,9 @@ def tag_problems(ctx, current: str, version: str, base_sha: str) -> list:
 
 def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str = "", *,
               lhpc: Path, lock_of) -> tuple:
-    """Every input's finding. `lock_of(name)` gives LHPC's refreshed library entries, or a fault
-    text, or why the refreshed lock is refused: the `pins` job refreshes them itself, the plan
-    reads that job's output."""
+    """Every input's own finding; the pairs come after (`_keep_pairs`). `lock_of(name)` gives
+    LHPC's refreshed library entries, or a fault text, or why the refreshed lock is refused: the
+    `pins` job refreshes them itself, the plan reads that job's output."""
     sources = mf.pinned_sources(manifest_text)
     dev = [s.path for s in mf.pinned_sources(dev_manifest_text)] if dev_manifest_text else []
     gaps = up.policy_gaps(policy, [s.path for s in sources], dev)
@@ -399,7 +399,7 @@ def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str
             found.append(_lock_finding(name, rule, lhpc, remote, lock_of))
         else:
             found.append(up.examine_extra(name, rule, current.get(name, ""), remote))
-    return _keep(found, up.unpaired(found, policy.get("extra", {})), sources, remote), remote
+    return found, remote
 
 
 def _lock_finding(name: str, rule: dict, lhpc: Path, remote, lock_of):
@@ -410,7 +410,7 @@ def _lock_finding(name: str, rule: dict, lhpc: Path, remote, lock_of):
     return pins.lock_finding(name, rule, lhpc, new, remote, fault, refused, ref=base_ref())
 
 
-def _keep(found, kept: dict, sources=(), remote=None) -> list:
+def _keep(found, kept: dict, sources, remote) -> list:
     """`found` with every move named in `kept` (key -> why) left at its pin for this run. A git pin
     is kept only while it stands (`up.pin_fault`); otherwise its finding is a fault."""
     by_path, out = {s.path: s for s in sources}, []
@@ -421,6 +421,12 @@ def _keep(found, kept: dict, sources=(), remote=None) -> list:
                         detail=f"{broken or 'pin kept'}; {kept[f.key]}")
         out.append(f)
     return out
+
+
+def _keep_pairs(found, kept: dict, policy: dict, sources, remote) -> list:
+    """`_keep`, then the same for every move whose partner (`up.unpaired`) does not move too."""
+    found = _keep(found, kept, sources, remote)
+    return _keep(found, up.unpaired(found, policy.get("extra", {})), sources, remote)
 
 
 def _with_retries(download, version: str):
@@ -552,12 +558,13 @@ def stage_pins(ctx: Ctx) -> int:
             out["locks"][name], locks[name] = {"text": text}, entries
             return entries, "", ""
 
-        found, _ = _findings(ctx, manifest_p.read_text(), policy, dev_manifest, lhpc=lhpc,
-                             lock_of=refresh)
+        found, remote = _findings(ctx, manifest_p.read_text(), policy, dev_manifest, lhpc=lhpc,
+                                  lock_of=refresh)
         out["moved"] = _moved_inputs(found, policy)
         moved = [f for f in found if f.moves]
         if ctx.mode != "watch-only" and moved and not any(f.status == "fault" for f in found):
             sums, out["kept"] = _checksum_data(lhpc, moved)
+            sources = mf.pinned_sources(manifest_p.read_text())
             clock = pins.Clock()                       # one bound for all checks
             try:
                 for f in moved:
@@ -565,7 +572,8 @@ def stage_pins(ctx: Ctx) -> int:
                         pins.check_constraints(lhpc, manifest_p.read_text(), [f], clock=clock)
                     except pins.InputFailed as exc:
                         out["kept"][f.key] = _why(exc)
-                if moved := [f for f in moved if f.key not in out["kept"]]:
+                moved = [f for f in _keep_pairs(found, out["kept"], policy, sources, remote) if f.moves]
+                if moved:
                     try:
                         version = cl.next_patch(cl.current_version(
                             (lhpc / "pyproject.toml").read_text()))
@@ -784,14 +792,14 @@ def stage_plan(ctx: Ctx) -> int:
                    "Re-run. Nothing was pushed.", code="pins-stale")
     # Compared first, on every move. Only then are the inputs left out that the `pins` job could
     # not prepare: its output can withhold a move this job found itself, and say nothing else.
+    sources = mf.pinned_sources(manifest_text)
     found = _keep(found, {key: "the `pins` job could not prepare the update:\n"
                                + pins.fenced(str(why), pins.LOCK_DIFF_MAX)
-                          for key, why in pins_out["kept"].items()},
-                  mf.pinned_sources(manifest_text), remote)
-    sums = {}
+                          for key, why in pins_out["kept"].items()}, sources, remote)
+    sums, kept = {}, {}
     if ctx.mode != "watch-only":
         sums, kept = _checksum_data(lhpc, [f for f in found if f.moves])
-        found = _keep(found, kept)
+    found = _keep_pairs(found, kept, policy, sources, remote)
 
     faults = [f for f in found if f.status == "fault"]
     moved = [f for f in found if f.moves]

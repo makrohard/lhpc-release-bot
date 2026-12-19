@@ -156,6 +156,14 @@ def test_an_input_of_two_stacks_is_held_with_either():
         assert held == {stack: {"extra.platformio": f"holds {stack}; shared with {other}"}}
 
 
+@pytest.mark.parametrize("name, stack", [("sbapp", "reticulum"),
+                                         ("meshtastic-decoder-crypto", "meshtastic")])
+def test_a_pip_version_is_held_with_its_own_stack(name, stack):
+    policy = {**POLICY, "extra": {name: {"kind": "pypi", "track": "release"}}}
+    held, _ = af.decide([stack], [f"extra.{name}"], MANIFEST, policy)
+    assert held == {stack: {f"extra.{name}": f"holds {stack}"}}
+
+
 def test_a_manual_extra_is_not_held():
     keys = af.stack_inputs(MANIFEST, ["meshtastic"], POLICY)
     assert "extra.qemu-esp" not in keys

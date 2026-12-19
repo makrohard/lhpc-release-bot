@@ -287,8 +287,6 @@ def test_the_plan_writes_the_refreshed_lock_under_its_header(origin, tmp_path, m
         if "compile" in argv:
             Path(argv[argv.index("--output-file") + 1]).write_text(LOCK_NEW)
         return subprocess.CompletedProcess(argv, 0, "", "")
-    monkeypatch.setattr(cli.up, "load_policy", lambda p: {          # no hold of the real one counts
-        "source": {}, "extra": {"lhpc-libraries": LIB_RULE}})
     monkeypatch.setattr(cli.pins, "run", pip)
     monkeypatch.setattr(cli.up.Remote, "latest_pypi",
                         staticmethod(lambda package: {"cryptography": "51.0.1"}.get(package, "")))
@@ -1183,11 +1181,12 @@ def test_an_input_that_cannot_move_keeps_its_pin_and_the_rest_is_released(world,
     assert any(f"- `{key}` — " in s for s in ctx.summaries)
 
 
-def _with_an_app(w, pypi):
-    w.policy["source"]["src/good"] = {"track": "tag"}
-    git("tag", "v1.1", w.good.tip, cwd=w.good.path)
+def _with_an_app(w, pypi, name="good"):
+    checkout = getattr(w, name)
+    w.policy["source"][f"src/{name}"] = {"track": "tag"}
+    git("tag", "v1.1", checkout.tip, cwd=checkout.path)
     w.policy["extra"]["sbapp"] = {"kind": "pypi", "package": "sbapp", "track": "release",
-                                  "with": "src/good"}
+                                  "with": f"src/{name}"}
     w.pypi["sbapp"] = pypi
 
 
@@ -1208,6 +1207,44 @@ def test_an_app_and_a_checkout_of_different_versions_both_stay(world):
     candidate = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST}", cwd=world.origin)
     assert world.good.pin in candidate and '"sbapp==1.0"' in candidate
     assert ctx.open_titles() == ["degraded source: extra.sbapp", "degraded source: src/good"]
+
+
+@pytest.mark.parametrize("key", ["extra.sbapp", "src/good"])
+def test_the_partner_of_an_input_the_pins_job_kept_stays_too(world, key):
+    _with_an_app(world, "1.1")
+    ctx = world.run(between=_edited_output(world.m, kept={key: "refused"}))
+    assert ctx.att.moved_keys == ["src/cli"]
+    assert ctx.open_titles() == ["degraded source: extra.sbapp", "degraded source: src/good"]
+
+
+def test_a_refused_checkout_keeps_its_app_in_both_jobs(world):
+    _conflict(world)
+    _with_an_app(world, "1.1", "cli")
+    edits, real = [], cli._edit
+
+    def edit(lhpc, moved, *rest):
+        edits.append([f.key for f in moved])
+        return real(lhpc, moved, *rest)
+    world.m.setattr(cli, "_edit", edit)
+    assert world.run().att.moved_keys == ["src/good"]
+    assert edits == [["src/good"], ["src/good"]]
+
+
+def test_the_partner_of_an_input_whose_checksum_fails_only_in_the_plan_stays_too(world):
+    world.policy["source"]["src/good"] = {"track": "tag"}
+    git("tag", "v1.1.0", world.good.tip, cwd=world.good.path)
+    world.releases["o/graywolf"] = "v1.1.0"
+    world.policy["extra"]["graywolf"]["with"] = "src/good"
+
+    def gone():
+        world.files["checksums.txt"] = _http(404)
+    assert world.run(between=gone).att.moved_keys == ["src/cli"]
+
+
+def test_a_watch_only_run_shows_a_pair_that_stays(world):
+    _with_an_app(world, "1.2")
+    ctx = world.run(mode="watch-only")
+    assert any("1 pin(s) to move" in s for s in ctx.summaries)
 
 
 def test_a_checkout_kept_for_its_app_must_still_stand(world):

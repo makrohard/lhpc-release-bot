@@ -34,7 +34,7 @@ a source with no rule stops the run rather than being moved by a rule nobody wro
 |---|---|
 | `tip` | the declared branch's tip |
 | `tag` | the newest version-shaped tag on that branch (`v1.2.3`, `1.5.2`, `v112`) |
-| `release` | the newest GitHub release that is neither a draft nor a prerelease |
+| `release` | the newest release: on GitHub the newest that is neither a draft nor a prerelease, for a pip package PyPI's newest version |
 | `manual` | reported every run, never moved |
 
 A move is only ever forward and only ever on the branch the manifest declares: the candidate
@@ -93,14 +93,13 @@ So a green lane is real evidence for the last three and evidence against a fake 
 **The Meshtastic browser client and CLI are not git sources.** The client is named in the
 manifest by release version and by the sha256 of that release's `build.tar`; the bot fetches the
 archive, hashes it and moves both. The Meshtastic CLI is a pip version in a build step, and its
-venv is built on the box, so the box installs the new CLI itself. LHPC records both versions as
-build inputs in the completion marker that the Meshtastic artifact ships, so moving either one
-republishes every binary stack whose covered components record that input (read from the
-candidate's manifest: today Meshtastic; once the web client is its own component, a web move
-republishes nothing). Where the manifest records them, both also move the matching
-`build_inputs` entry, which is what makes an already-built box notice the bump at all; the web
-client as its own component records none, so its fetch step is the whole pin. Graywolf is
-the third: its release version plus the three checksum rows the fetch script verifies.
+venv is built on the box, so the box installs the new CLI itself. LHPC records the CLI's version as
+a build input in the completion marker that the Meshtastic artifact ships, so a CLI move also moves
+that `build_inputs` entry, which is what makes an already-built box notice the bump, and republishes
+every binary stack whose covered components record it (today Meshtastic). The web client is its own
+component and records no build input: its fetch step is the whole pin, and a move republishes
+nothing. Graywolf is pinned by its release version plus the three checksum rows the fetch script
+verifies.
 
 A non-git pin moves forward only, like a git one. There is no history to walk, so the versions
 are ordered instead: GitHub lists releases newest-CREATED first, and a hotfix on an older line

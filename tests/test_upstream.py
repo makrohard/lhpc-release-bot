@@ -171,24 +171,36 @@ def test_an_extra_release_input_moves_when_it_tracks_releases():
     ("1.0", "1.1", {"1.0": A, "v1.1": B}, "", {}),
     ("1.1", "1.1", {"1.0": A, "v1.1": B}, "", {}),
     ("1.0", "1.0", {"1.0": A}, "", {}),
-    ("1.0", "1.1", {"1.0": A}, "", {"extra.sbapp": "whose newest is 1.0"}),
-    ("1.0", "1.0", {"1.0": A, "1.1": B}, "", {"src/sideband": "whose newest is 1.0"}),
+    ("1.0", "1.1", {"1.0": A}, "", {"extra.sbapp": "whose version would be 1.0"}),
+    ("1.0", "1.1", {"1.0": A, "1.1": A}, "", {"extra.sbapp": "whose version would be 1.0"}),
+    ("1.0", "1.0", {"1.0": A, "1.1": B}, "", {"src/sideband": "whose version would be 1.0"}),
     ("1.0", "1.2", {"1.0": A, "1.1": B}, "",
-     {"extra.sbapp": "whose newest is 1.1", "src/sideband": "whose newest is 1.2"}),
+     {"extra.sbapp": "whose version would be 1.1", "src/sideband": "whose version would be 1.2"}),
     ("1.0", "", {"1.0": A, "1.1": B}, "", {"src/sideband": "cannot move in this run (skipped)"}),
     ("1.0", "1.1", {"1.0": A, "1.1": B}, "app", {"src/sideband": "cannot move in this run (frozen)"}),
     ("1.0", "1.1", {"1.0": A, "1.1": B}, "src", {"extra.sbapp": "cannot move in this run (frozen)"}),
-], ids=["both-move", "app-there-already", "nothing-new", "only-pypi", "only-the-tag",
-        "different-versions", "app-unreadable", "app-held", "checkout-held"])
+    ("1.0", "1.1", RuntimeError("HTTP Error 502"), "",
+     {"extra.sbapp": "cannot move in this run (skipped)"}),
+    ("1.0", "1.1", None, "", {"extra.sbapp": "which main does not pin yet"}),
+    ("1.1", "1.1", None, "", {}),
+], ids=["both-move", "app-there-already", "nothing-new", "only-pypi", "two-tags-on-the-pin",
+        "only-the-tag", "different-versions", "app-unreadable", "app-held", "checkout-held",
+        "checkout-unreadable", "checkout-only-on-dev",
+        "nothing-new-and-checkout-only-on-dev"])
 def test_an_app_and_its_checkout_move_only_as_a_pair(installed, pypi, tags, held, kept):
     """With the real policy's entry of the Sideband app."""
     rule = load_policy(pathlib.Path(__file__).parents[1] / "policy.toml")["extra"]["sbapp"]
-    remote = FakeRemote([A, B], tags=tags)
+    remote = FakeRemote([A, B], tags=tags if isinstance(tags, dict) else {})
     remote.latest_pypi = lambda package: pypi
+    if isinstance(tags, Exception):
+        def unreadable(*_):
+            raise tags
+        remote.tags = unreadable
     hold = {"freeze": "broken"}
-    found = [examine(src(A, path="src/sideband", tag="1.0"),
-                     {"track": "tag", **(hold if held == "src" else {})}, remote),
-             examine_extra("sbapp", {**rule, **(hold if held == "app" else {})}, installed, remote)]
+    found = [examine_extra("sbapp", {**rule, **(hold if held == "app" else {})}, installed, remote)]
+    if tags is not None:                        # else the manifest has no checkout
+        found.append(examine(src(A, path="src/sideband", tag="1.0"),
+                             {"track": "tag", **(hold if held == "src" else {})}, remote))
     got = unpaired(found, {"other": {"kind": "pypi"}, "sbapp": rule})
     assert got.keys() == kept.keys()
     assert all(why in got[key] for key, why in kept.items())
@@ -251,14 +263,14 @@ CONTAINER = f"  CONTAINER_IMAGE: ${{{{ x && 'ubuntu@{ONE_ARCH}' || 'debian@{{}}'
      "esp-develop-9.2.2-20260417", "esp-develop-9.2.2-20261109"),
     ("qemu-esp", 'QEMU_TAG="esp-develop-20220919"', "esp-develop-9.2.2-20261109",
      "esp-develop-20220919", "esp-develop-9.2.2-20261109"),
-    ("node", "NODE_VERSION=v24.21.0", "<html>", "", "no version found at https://nodejs.org"),
+    ("node", "NODE_VERSION=v24.21.0", "<html>", "24.21.0", "no version found at https://nodejs.org"),
     ("node", "renamed=1", NODE, "", "no pin found in https://raw.githubusercontent.com"),
-    ("node", "NODE_VERSION=v24.21.0", RuntimeError("cannot read it: 403"), "", "cannot read it: 403"),
+    ("node", "NODE_VERSION=v24.21.0", RuntimeError("cannot read it: 403"), "24.21.0", "cannot read it: 403"),
     ("node", RuntimeError("cannot read ours: 404"), NODE, "", "cannot read ours: 404"),
-    ("qemu-esp", 'QEMU_TAG="x"', "", "", "no version found at espressif/qemu"),
+    ("qemu-esp", 'QEMU_TAG="x"', "", "x", "no version found at espressif/qemu"),
 ])
 def test_a_builders_pin_is_compared_with_upstreams_page_and_never_moves(entry, ours, page, now, newest):
-    """The real policy entries over pieces of the real files and pages. No `now` = not read."""
+    """The real policy entries over pieces of the real files and pages."""
     rule = load_policy(pathlib.Path(__file__).parents[1] / "policy.toml")["extra"][entry]
     remote = FakeRemote([A], releases=[{"tag": page}])
 
@@ -271,7 +283,7 @@ def test_a_builders_pin_is_compared_with_upstreams_page_and_never_moves(entry, o
     remote.page = read
     f = examine_extra(entry, rule, "", remote)
     assert f.current == now
-    if not now:
+    if newest.startswith(("no ", "cannot ")):
         assert f.status == "manual" and f"not read this time ({newest}" in f.detail
     elif newest:
         assert (f.status, f.candidate) == ("manual", newest) and "a newer version exists" in f.detail
@@ -281,8 +293,9 @@ def test_a_builders_pin_is_compared_with_upstreams_page_and_never_moves(entry, o
 
 @pytest.mark.parametrize("ours, theirs", [
     (ConnectionResetError(104, "reset"), b""), (http.client.IncompleteRead(b"x"), b""), (b"\xff", b""),
-    (b'NODE_VERSION=v24.21.0\nQEMU_TAG="x"\n', http.client.IncompleteRead(b"[{"))],
-    ids=["reset", "cut-off", "no-text", "their-page-cut-off"])
+    *((b'NODE_VERSION=v24.21.0\nQEMU_TAG="24.21.0"\n', theirs) for theirs in (
+        http.client.IncompleteRead(b"[{"), b'{"message": "not available"}', b"null"))],
+    ids=["reset", "cut-off", "no-text", "their-page-cut-off", "a-message", "null"])
 @pytest.mark.parametrize("entry", ["node", "qemu-esp"])
 def test_a_page_that_breaks_off_is_only_not_read(tmp_path, monkeypatch, entry, ours, theirs):
     """Through the real reads of a page and of the releases."""
@@ -295,7 +308,8 @@ def test_a_page_that_breaks_off_is_only_not_read(tmp_path, monkeypatch, entry, o
         return io.BytesIO(said)
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
     f = examine_extra(entry, rule, "", Remote(tmp_path))
-    assert f.status == "manual" and "not read this time (cannot read" in f.detail
+    assert f.status == "manual" and "not read this time (" in f.detail
+    assert f.current == ("24.21.0" if theirs else "")      # ours is reported when only theirs is unread
 
 
 @pytest.mark.parametrize("said", [
@@ -309,6 +323,16 @@ def test_an_answer_that_breaks_off_keeps_the_pin_for_this_run(tmp_path, monkeypa
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
     f = examine_extra("x", {**rule, "track": "release"}, "1.0.0", Remote(tmp_path))
     assert f.status == "skipped" and "not reachable this run, pin kept" in f.detail
+
+
+@pytest.mark.parametrize("rule, said", [
+    ({"kind": "pypi", "package": "p"}, b"null"), ({"kind": "pypi", "package": "p"}, b'{"info": null}'),
+    ({"kind": "github-release", "repo": "o/r"}, b"null"),
+    ({"kind": "github-release", "repo": "o/r"}, b'{"message": "not available"}')])
+def test_an_answer_of_another_shape_is_a_fault_for_an_input_that_moves(tmp_path, monkeypatch, rule, said):
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: io.BytesIO(said))
+    f = examine_extra("x", {**rule, "track": "release"}, "1.0.0", Remote(tmp_path))
+    assert f.status == "fault" and f.detail.startswith("cannot read ")
 
 
 @pytest.mark.parametrize("status", ["at-pin", "manual", "fault"])

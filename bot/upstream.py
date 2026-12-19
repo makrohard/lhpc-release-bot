@@ -122,17 +122,20 @@ class Remote:
         try:
             with urllib.request.urlopen(req, timeout=30) as r:      # noqa: S310 (fixed host)
                 data = json.load(r)
+            for rel in data:
+                if not rel.get("draft") and not rel.get("prerelease"):
+                    return {"tag": rel.get("tag_name", ""), "published": rel.get("published_at", "")}
+            return {}
         except urllib.error.HTTPError as exc:
             if rate_limited(exc.code, exc.headers):     # skipped for the week, like an outage
                 raise RuntimeError(f"cannot read releases of {repo}: rate limit "
                                    f"(HTTP {exc.code})") from None
             raise RuntimeError(f"cannot read releases of {repo}: {exc}") from None
+        except (AttributeError, TypeError):
+            raise RuntimeError(f"cannot read releases of {repo}: the answer is no list of "
+                               "releases") from None
         except (urllib.error.URLError, ValueError, OSError, http.client.HTTPException) as exc:
             raise RuntimeError(f"cannot read releases of {repo}: {exc}") from None
-        for rel in data:
-            if not rel.get("draft") and not rel.get("prerelease"):
-                return {"tag": rel.get("tag_name", ""), "published": rel.get("published_at", "")}
-        return {}
 
     @staticmethod
     def page(url: str) -> str:
@@ -149,7 +152,7 @@ class Remote:
         try:
             with urllib.request.urlopen(url, timeout=30) as r:      # noqa: S310 (fixed host)
                 return json.load(r)["info"]["version"]
-        except (urllib.error.URLError, ValueError, KeyError, OSError,
+        except (urllib.error.URLError, ValueError, KeyError, TypeError, OSError,
                 http.client.HTTPException) as exc:
             raise RuntimeError(f"cannot read PyPI {package}: {exc}") from None
 
@@ -340,7 +343,7 @@ def examine(source, rule: dict, remote: Remote) -> Finding:
         if candidate == source.pin:
             broken = pin_fault(source, remote)      # the tag the manifest records, not the new one
             return Finding(status="fault" if broken else "at-pin", detail=broken,
-                           candidate=candidate, tag=tag, **base)
+                           candidate=candidate, tag=source.tag, **base)
         if not remote.is_ancestor(source.remote, source.branch, source.pin, candidate):
             return unusable("the candidate is not a descendant of the current pin — upstream "
                             "rewrote history or the tag left the branch",
@@ -377,9 +380,13 @@ def unpaired(found, extras: dict) -> dict:
     already, and both name the same version."""
     by_key, kept = {f.key: f for f in found}, {}
     for name, rule in extras.items():
-        if "with" not in rule:
+        if "with" not in rule or f"extra.{name}" not in by_key:
             continue
-        a, b = pair = by_key[f"extra.{name}"], by_key[rule["with"]]
+        a, b = pair = by_key[f"extra.{name}"], by_key.get(rule["with"])
+        if b is None:                       # only dev pins it yet (`policy_gaps`)
+            if a.moves:
+                kept[a.key] = f"it moves only together with `{rule['with']}`, which main does not pin yet"
+            continue
         goal = {f.key: f.tag.removeprefix("v") if f.status in ("move", "at-pin") else ""
                 for f in pair}
         if goal[a.key] == goal[b.key]:
@@ -387,7 +394,7 @@ def unpaired(found, extras: dict) -> dict:
         for f, other in (pair, pair[::-1]):
             if f.moves:
                 kept[f.key] = f"it moves only together with `{other.key}`, " + (
-                    f"whose newest is {goal[other.key]}" if goal[other.key]
+                    f"whose version would be {goal[other.key]}" if goal[other.key]
                     else f"which cannot move in this run ({other.status})")
     return kept
 
@@ -432,7 +439,7 @@ def _examine_page(rule: dict, base: dict, remote: Remote) -> Finding:
         pinned = re.search(rule["pin"], remote.page(rule["file"]), re.M)
         if not pinned:
             raise RuntimeError(f"no pin found in {rule['file']}")
-        now = pinned[1]
+        now = base["current"] = pinned[1]
         if "repo" in rule:
             newest = remote.latest_release(rule["repo"]).get("tag", "")
         else:
@@ -442,7 +449,6 @@ def _examine_page(rule: dict, base: dict, remote: Remote) -> Finding:
             raise RuntimeError(f"no version found at {rule.get('repo') or rule['page']}")
     except RuntimeError as exc:
         return Finding(status="manual", detail=f"not read this time ({exc})", **base)
-    base["current"] = now
     ordered = "repo" not in rule and not newest.startswith("sha256:")
     if newest == now or ordered and _page_key(newest) <= _page_key(now):
         return Finding(status="at-pin", candidate=now, **base)

@@ -7,7 +7,8 @@
 #
 #   track = "tip"      follow the declared branch's tip
 #   track = "tag"      follow the newest version-shaped tag on that branch (v1.2.3, 1.5.2, v112)
-#   track = "release"  follow the newest GitHub release that is neither a draft nor a prerelease
+#   track = "release"  follow the newest release: GitHub's newest that is neither a draft nor a
+#                      prerelease, or PyPI's newest version (kind = "pypi")
 #   track = "manual"   REPORT only — never moved by this bot
 #
 # A move is only ever forward and only ever on the declared branch: the candidate must be a
@@ -113,7 +114,7 @@ why = "the manifest names the version literally and the fetch script carries its
 kind = "github-release"
 repo = "meshtastic/web"
 track = "release"
-why = "the manifest names the release and the sha256 of its build.tar; moving it FORCES a meshtastic binary republish, because the client ships inside that artifact"
+why = "the manifest names the release and the sha256 of its build.tar; the client is its own component, so a move republishes no binary"
 
 [extra.meshtastic-cli]
 kind = "pypi"

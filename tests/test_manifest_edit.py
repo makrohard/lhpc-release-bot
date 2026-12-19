@@ -358,8 +358,12 @@ def test_a_pip_version_moves_wherever_the_manifest_states_it(entry, package, old
 @pytest.mark.parametrize("broken, why", [
     (PIPS.replace("platformio==6.2.0", "platformio==6.1.0", 1), "no single version of platformio"),
     (PIPS.replace("platformio==6.2.0", "platformio"), "no single version of platformio"),
+    (PIPS.replace('    { argv = ["{runtime}/build/tools/platformio', '    # { argv = ["{runtime}/build/tools/platformio'),
+     "no single version of platformio"),
+    (PIPS.replace('"platformio==6.2.0"', "'platformio==6.2.0'"), "platformio 6.2.0 could not be edited"),
     (PIPS.replace("platformio==6.2.0", "platformio==6.1.0"), "installs platformio 6.1.0, not 6.2.0"),
-], ids=["one-of-two-installs-differs", "only-the-announcement-is-left", "another-version"])
+], ids=["one-of-two-installs-differs", "only-the-announcement-is-left", "commented-out", "single-quotes",
+        "another-version"])
 def test_a_pip_version_the_install_lines_do_not_agree_on_is_not_moved(broken, why):
     from bot import cli
     with pytest.raises(ValueError, match=why):
