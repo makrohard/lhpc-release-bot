@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from bot import gh as ghmod
-from bot.attempt import Attempt, Unreadable, blocks_new_release, recovery_decision
+from bot.attempt import Attempt, Unreadable, recovery_decision
 from bot.gh import GitHubError
 
 CAND, OTHER = "c" * 40, "9" * 40
@@ -80,7 +80,6 @@ def test_only_a_finished_attempt_stops_blocking_the_next_release(state, unresolv
     `main` — so another release would make that image impossible to cut."""
     a = att(state=state, index_snapshot={"stacks": {}}, image_tag="v0.3.6")
     assert a.unresolved is unresolved
-    assert blocks_new_release(a) is unresolved
 
 
 def test_a_released_attempt_owes_both_integration_and_the_image():

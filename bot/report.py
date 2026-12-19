@@ -69,36 +69,6 @@ def summary(findings, decision: str, extra: str = "") -> str:
     return "\n".join(head) + findings_table(findings) + "\n"
 
 
-def upstream_log(remote, findings, limit: int = 30) -> str:
-    """`git log old..new` per moved source — the fastest answer to "what actually changed"."""
-    blocks = []
-    for f in findings:
-        if not f.moves or len(f.current) != 40:
-            continue
-        try:
-            lines = remote.log(f.remote, f.branch, f.current, f.candidate, limit)
-        except Exception as exc:                                   # noqa: BLE001
-            blocks.append(f"### {f.key}\n\n_log unavailable ({exc})_\n")
-            continue
-        body = "\n".join(lines) or "(no commits listed)"
-        blocks.append(f"### {f.key}\n\n```\n{body}\n```\n")
-    return "\n".join(blocks)
-
-
-def error_extract(log_text: str, tail: int = 80) -> str:
-    """The `::error::` lines a workflow annotated, then the tail of its log. Both, because the
-    annotations name the cause and the tail shows what surrounded it."""
-    if not log_text:
-        return "_no job log was available._"
-    errors = [ln.split("::error::", 1)[1].strip()
-              for ln in log_text.splitlines() if "::error::" in ln][:20]
-    lines = log_text.splitlines()[-tail:]
-    out = ""
-    if errors:
-        out += "**Annotated errors**\n\n```\n" + "\n".join(errors) + "\n```\n\n"
-    return out + "**Last lines of the failing job**\n\n```\n" + "\n".join(lines) + "\n```\n"
-
-
 def failure_issue(*, stage: str, run_url: str, attempt, findings, observed: str,
                   next_action: str, diagnostics: str = "", token_expiry: str = "",
                   opening: str = "The release run") -> tuple:

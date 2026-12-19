@@ -110,12 +110,6 @@ class Remote:
         out = self._git(["-C", str(d), "describe", "--tags", "--always", sha], check=False)
         return out or sha[:7]
 
-    def log(self, remote: str, branch: str, a: str, b: str, limit: int = 30) -> list:
-        d = self._repo(remote, branch)
-        out = self._git(["-C", str(d), "log", "--oneline", "--no-decorate",
-                         f"-{limit}", f"{a}..{b}"], check=False)
-        return out.splitlines()
-
     def latest_release(self, repo: str) -> dict:
         """The newest release that is neither a draft nor a prerelease, as {tag, published}."""
         url = f"https://api.github.com/repos/{repo}/releases?per_page=30"

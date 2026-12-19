@@ -520,14 +520,6 @@ class GitHub:
                                     accept="application/octet-stream")
         raise GitHubError(f"{repo} release {tag} has no asset {name!r}")
 
-    def job_log(self, repo: str, job_id: int) -> str:
-        try:
-            raw = self.request("GET", f"/repos/{repo}/actions/jobs/{job_id}/logs",
-                               accept="text/plain")
-        except GitHubError:
-            return ""
-        return raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
-
     # ---- issues ----------------------------------------------------------------------------
 
     def open_issues(self, repo: str, label: str) -> list:

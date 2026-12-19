@@ -231,9 +231,3 @@ def recovery_decision(att: Attempt, main_sha: str, tag_sha: str, released_here: 
     if tag_sha and tag_sha != att.candidate_sha:
         return "conflict"
     return "restore" if (att.published or att.dispatched) else "clean"
-
-
-def blocks_new_release(att: Attempt) -> bool:
-    """A released controller whose image is still owed BLOCKS the next release: the image
-    builder resolves `main`, so releasing again would make that image impossible to cut."""
-    return att.unresolved
