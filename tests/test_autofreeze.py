@@ -468,6 +468,9 @@ def _marked(stack: str) -> str:
     return f"AssertionError: STACK-REGRESSION stack={stack} phase=start"
 
 
+ATTEMPTS = {6: 2}         # run -> the attempt it was recorded with and answers in; every other run: 1
+
+
 class _NightGh(_IssueStore):
     """The GitHub the candidates of one night are proved on: CI run 5 and testlab run 6, their jobs
     green but for `red` (job -> conclusion), each run red when a job is; `over` (run id -> fields)
@@ -507,7 +510,7 @@ class _NightGh(_IssueStore):
 
     def wait(self, repo, run_id, bound, external=None, poll_s=0, rerun=True):
         red = any(j["conclusion"] != "success" for j in self.jobs(repo, run_id))
-        return {"head_sha": "c" * 40, "workflow_id": 42, "run_attempt": 1,
+        return {"head_sha": "c" * 40, "workflow_id": 42, "run_attempt": ATTEMPTS.get(int(run_id), 1),
                 "conclusion": "failure" if red else "success", **self.over.get(int(run_id), {})}
 
     def jobs(self, repo, run_id, attempt=1):
@@ -522,7 +525,7 @@ class _NightGh(_IssueStore):
         return []
 
     def artifact_member(self, repo, run_id, name, member, attempt=1):
-        assert (int(run_id), attempt) == (6, 1), "the report of another run or attempt"
+        assert (int(run_id), attempt) == (6, 2), "the report of another run or attempt"
         raw = next(raw for part, raw in self.junits.items() if part in member)
         if isinstance(raw, Exception):
             raise raw
@@ -547,7 +550,8 @@ class _NightCtx(FakeCtx):
         return Ctx.save_attempt(self, number, att)
 
     def record_run(self, repo, run_id):
-        return {"repo": repo, "id": int(run_id), "workflow": 42, "attempt": 1, "sha": "c" * 40}
+        return {"repo": repo, "id": int(run_id), "workflow": 42, "sha": "c" * 40,
+                "attempt": ATTEMPTS.get(int(run_id), 1)}
 
     def clone(self, repo, ref="", token=""):
         d = pathlib.Path(tempfile.mkdtemp(dir=self._tmp))          # a fresh checkout every time
@@ -576,12 +580,17 @@ def night(tmp_path, monkeypatch):
     the issues and the policy. `lost` (a function of the context) cuts the recovery off."""
     from bot import cli
     gh = _NightGh()
+    staged, committed = {}, {}               # checkout -> its policy; a push publishes the committed one
 
     def git(*a, cwd=None, **k):
         if a[0] == "status":
             return "" if (cwd / "policy.toml").read_text() == gh.policy else " M policy.toml"
+        if a[0] == "add":
+            staged[cwd] = (cwd / "policy.toml").read_text()
+        if a[0] == "commit":
+            committed[cwd] = staged.get(cwd, gh.policy)
         if a[0] == "push" and "HEAD:refs/heads/main" in a:
-            gh.policy = (cwd / "policy.toml").read_text()
+            gh.policy = committed.get(cwd, gh.policy)
         return ""
     monkeypatch.setattr(cli, "git", git)
 
@@ -701,7 +710,7 @@ def test_a_measured_red_that_names_no_moved_stack_holds_the_moved_libraries(nigh
     (ALL_MOVED, LANE, {"lane": _junit(test_release_kiss=_marked("kiss")),
                        "runs": {6: {"timed_out": True}}}),
     (ALL_MOVED, LANE, {"lane": _junit(test_release_kiss=_marked("kiss")),
-                       "runs": {6: {"run_attempt": 2}}}),
+                       "runs": {6: {"run_attempt": 3}}}),
     (ALL_MOVED, {"meshcore-host": "failure"}, {"runs": {5: {"head_sha": "d" * 40}}}),
     (ALL_MOVED, {"meshcore-host": "cancelled"}, {}),
     (ALL_MOVED, LANE, {"lane": _junit(test_release_meshcom=OUTAGE)}),
@@ -772,7 +781,7 @@ def test_libraries_that_break_every_stack_are_held_in_the_second_round(night):
 def test_the_evidence_names_no_run_that_is_not_the_candidates(night):
     ctx, _ = night(["src/loraham-kiss-tnc"], red={**LANE, "guards": "failure"},
                    lane=_junit(test_release_kiss=_marked("kiss")), runs={5: {"run_attempt": 2}})
-    assert _attempt(ctx.gh)[1].evidence == f"red testlab run 6 attempt 1 on {'c' * 9}"
+    assert _attempt(ctx.gh)[1].evidence == f"red testlab run 6 attempt 2 on {'c' * 9}"
 
 
 def _push_lost(m, ctx, end=_Lost):
@@ -913,10 +922,12 @@ def test_a_released_retry_that_owes_its_image_is_the_only_thing_left_to_finish(n
     """The parent is settled, so the next run finds the retry's own record alone and sends its
     `finish`."""
     ctx, _ = night(["src/loraham-kiss-tnc"], **KISS_RED)
-    assert ctx.open_attempts() == []        # a retry that stopped before its own record blocks nothing
-    _released_child(ctx.gh, run_id="777", state="integrated", image_tag="")
     plan = _PlanCtx(None)
     plan.open_attempts, plan.save_attempt = ctx.open_attempts, ctx.save_attempt
+    plan.clone = lambda *a: (_ for _ in ()).throw(_Lost)
+    with pytest.raises(_Lost):              # a retry that stopped before its own record blocks nothing
+        cli.stage_plan(plan)
+    _released_child(ctx.gh, run_id="777", state="integrated", image_tag="")
     assert cli.stage_plan(plan) == 0
     assert plan.sent == [{"mode": "finish", "attempt": "777"}]
 

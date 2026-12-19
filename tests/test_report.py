@@ -149,6 +149,7 @@ def test_an_incident_promises_renewal_only_when_the_stack_is_held_again():
     assert "the failure of candidate `ccccccccc` points to it" in body      # a build ran no test
     assert "a red after which the bot holds the stack again renews" in body
     assert "any other red leaves it expired" in body
+    assert "a missing link does not say that it was not sent" in body
 
 
 # ---- one open issue per problem: a stop with no attempt, by stage, version and reason ----

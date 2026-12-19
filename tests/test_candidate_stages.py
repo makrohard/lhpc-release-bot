@@ -287,6 +287,8 @@ def test_the_plan_writes_the_refreshed_lock_under_its_header(origin, tmp_path, m
         if "compile" in argv:
             Path(argv[argv.index("--output-file") + 1]).write_text(LOCK_NEW)
         return subprocess.CompletedProcess(argv, 0, "", "")
+    monkeypatch.setattr(cli.up, "load_policy", lambda p: {          # no hold of the real one counts
+        "source": {}, "extra": {"lhpc-libraries": LIB_RULE}})
     monkeypatch.setattr(cli.pins, "run", pip)
     monkeypatch.setattr(cli.up.Remote, "latest_pypi",
                         staticmethod(lambda package: {"cryptography": "51.0.1"}.get(package, "")))

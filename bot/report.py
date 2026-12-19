@@ -144,8 +144,8 @@ def incident(att, stack: str, keys: dict, run_url: str, until: str) -> str:
         *rows,
         "",
         "Other stacks keep releasing. A retry follows with these holds in place, and it must "
-        "prove every stack — including the held one — before anything is published. Whether it "
-        "was actually dispatched is appended below; nothing above this line asserts it.",
+        "prove every stack — including the held one — before anything is published. Its link is "
+        "added below when possible; a missing link does not say that it was not sent.",
         "",
         f"**The hold expires on {until}** (`held_until`). From then on the held inputs move again "
         f"and the next run proves them: a green release that tried them deletes the hold and "

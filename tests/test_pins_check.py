@@ -690,6 +690,17 @@ def test_a_spent_bound_starts_nothing():
     assert r.returncode == 124 and "bound is spent" in r.stderr and calls == []
 
 
+def test_all_calls_share_one_bound(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: now[0])
+
+    def six_seconds(argv, cwd=None, timeout=None):
+        now[0] += 6
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    clock = pc.Clock(seconds=10)
+    assert [clock.call(six_seconds, ["git"]).returncode for _ in range(3)] == [0, 0, 124]
+
+
 def test_a_hung_resolve_stops_the_check(tmp_path):
     box = _Box(tmp_path, _checkout(tmp_path))
     hang = _hanging(tmp_path)
