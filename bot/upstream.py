@@ -122,19 +122,19 @@ class Remote:
         try:
             with urllib.request.urlopen(req, timeout=30) as r:      # noqa: S310 (fixed host)
                 data = json.load(r)
+            if not isinstance(data, list):
+                raise TypeError("the answer is no list")
             for rel in data:
                 if not rel.get("draft") and not rel.get("prerelease"):
-                    return {"tag": rel.get("tag_name", ""), "published": rel.get("published_at", "")}
+                    return {"tag": _text(rel["tag_name"]), "published": rel.get("published_at", "")}
             return {}
         except urllib.error.HTTPError as exc:
             if rate_limited(exc.code, exc.headers):     # skipped for the week, like an outage
                 raise RuntimeError(f"cannot read releases of {repo}: rate limit "
                                    f"(HTTP {exc.code})") from None
             raise RuntimeError(f"cannot read releases of {repo}: {exc}") from None
-        except (AttributeError, TypeError):
-            raise RuntimeError(f"cannot read releases of {repo}: the answer is no list of "
-                               "releases") from None
-        except (urllib.error.URLError, ValueError, OSError, http.client.HTTPException) as exc:
+        except (urllib.error.URLError, ValueError, OSError, http.client.HTTPException,
+                KeyError, TypeError, AttributeError) as exc:        # the last three: another shape
             raise RuntimeError(f"cannot read releases of {repo}: {exc}") from None
 
     @staticmethod
@@ -151,10 +151,17 @@ class Remote:
         url = f"https://pypi.org/pypi/{package}/json"
         try:
             with urllib.request.urlopen(url, timeout=30) as r:      # noqa: S310 (fixed host)
-                return json.load(r)["info"]["version"]
+                return _text(json.load(r)["info"]["version"])
         except (urllib.error.URLError, ValueError, KeyError, TypeError, OSError,
                 http.client.HTTPException) as exc:
             raise RuntimeError(f"cannot read PyPI {package}: {exc}") from None
+
+
+def _text(value) -> str:
+    """A version or tag of an answer, which must be a text that says something."""
+    if not isinstance(value, str) or not value:
+        raise TypeError(f"{value!r} is no version")
+    return value
 
 
 def load_policy(path: Path) -> dict:

@@ -572,8 +572,9 @@ def stage_pins(ctx: Ctx) -> int:
                         pins.check_constraints(lhpc, manifest_p.read_text(), [f], clock=clock)
                     except pins.InputFailed as exc:
                         out["kept"][f.key] = _why(exc)
-                moved = [f for f in _keep_pairs(found, out["kept"], policy, sources, remote) if f.moves]
-                if moved:
+                found = _keep_pairs(found, out["kept"], policy, sources, remote)
+                moved = [f for f in found if f.moves]
+                if moved and not any(f.status == "fault" for f in found):
                     try:
                         version = cl.next_patch(cl.current_version(
                             (lhpc / "pyproject.toml").read_text()))

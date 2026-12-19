@@ -1250,8 +1250,11 @@ def test_a_watch_only_run_shows_a_pair_that_stays(world):
 def test_a_checkout_kept_for_its_app_must_still_stand(world):
     _with_an_app(world, "1.2")
     git("tag", "-d", "v1.0", cwd=world.good.path)
+    edits = []
+    world.m.setattr(cli, "_edit", lambda *a: edits.append(a))
     stop = world.run()
     assert isinstance(stop, cli.Stop) and "`src/good`: the CURRENT pin's tag v1.0 is gone" in stop.observed
+    assert edits == []                                  # the `pins` job prepares nothing either
 
 
 def test_a_moved_build_tool_rebuilds_the_stacks_its_policy_entry_names(world):

@@ -325,14 +325,24 @@ def test_an_answer_that_breaks_off_keeps_the_pin_for_this_run(tmp_path, monkeypa
     assert f.status == "skipped" and "not reachable this run, pin kept" in f.detail
 
 
+PYPI, RELEASE = {"kind": "pypi", "package": "p"}, {"kind": "github-release", "repo": "o/r"}
+
+
 @pytest.mark.parametrize("rule, said", [
-    ({"kind": "pypi", "package": "p"}, b"null"), ({"kind": "pypi", "package": "p"}, b'{"info": null}'),
-    ({"kind": "github-release", "repo": "o/r"}, b"null"),
-    ({"kind": "github-release", "repo": "o/r"}, b'{"message": "not available"}')])
+    *((PYPI, said) for said in (b"null", b'{"info": null}', b'{"info": {"version": null}}',
+                                b'{"info": {"version": 123}}', b'{"info": {"version": ""}}')),
+    *((RELEASE, said) for said in (b"null", b"{}", b'{"message": "not available"}', b'["v1"]', b"[{}]",
+                                   b'[{"tag_name": 123}]'))])
 def test_an_answer_of_another_shape_is_a_fault_for_an_input_that_moves(tmp_path, monkeypatch, rule, said):
     monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: io.BytesIO(said))
     f = examine_extra("x", {**rule, "track": "release"}, "1.0.0", Remote(tmp_path))
     assert f.status == "fault" and f.detail.startswith("cannot read ")
+
+
+def test_a_repository_without_a_release_keeps_the_pin(tmp_path, monkeypatch):
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: io.BytesIO(b"[]"))
+    f = examine_extra("x", {**RELEASE, "track": "release"}, "1.0.0", Remote(tmp_path))
+    assert f.status == "skipped" and "published nothing" in f.detail
 
 
 @pytest.mark.parametrize("status", ["at-pin", "manual", "fault"])
