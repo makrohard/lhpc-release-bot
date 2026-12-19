@@ -51,12 +51,11 @@ track = "manual"
 why = "held at the 0.16.13 pin by his word 12-14 (B1) after bot run 49403256703 failed on the new openhop-core route fields; back to tip next week after the field check"
 
 [source."src/openhop-core"]
-track = "manual"
-why = "held at the 0.16.13 pin by his word 12-14 (B1) after bot run 49403256703 failed on the new openhop-core route fields; back to tip next week after the field check"
+track = "tip"
+why = "openHop's `dev` is the active line; `main` carries the PyPI releases and is not equivalent"
 
 [source."src/openhop-repeater"]
-track = "manual"
-why = "held at the 0.16.13 pin with openhop-core by his word 12-15 (B2): its newest needs the newer openhop-core; back to tip next week with it"
+track = "tip"
 
 [source."src/meshcore-webui"]
 track = "tip"
@@ -129,4 +128,5 @@ why = "the Espressif QEMU tag lives in that pinned repository's own scripts, so 
 [extra.lhpc-libraries]
 kind = "lhpc-lock"
 track = "release"
+freeze = "waits for the end of the hold-and-retry rehearsal on cons/bot-rehearsal-r2; delete this line then"
 why = "LHPC's requirements.txt: each library moves to its newest version inside pyproject's range and its locked major; a newer major is only reported (a hand item)"
