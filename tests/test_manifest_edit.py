@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from bot.manifest import (
+    BadChecksums,
     add_graywolf_checksums,
     binary_stacks,
     graywolf_checksums,
@@ -153,13 +154,13 @@ def test_new_checksums_are_added_and_old_ones_kept():
 def test_an_incomplete_or_malformed_checksum_set_is_refused():
     with pytest.raises(ValueError, match="no checksum for"):
         add_graywolf_checksums(SCRIPT, "0.15.0", {"arm64": "a" * 64})
-    with pytest.raises(ValueError, match="not a sha256"):
+    with pytest.raises(BadChecksums, match="not a sha256"):
         add_graywolf_checksums(SCRIPT, "0.15.0",
                                {"arm64": "nope", "armhf": "b" * 64, "amd64": "c" * 64})
 
 
 def test_a_digest_that_contradicts_a_recorded_one_is_refused():
-    with pytest.raises(ValueError, match="different digest"):
+    with pytest.raises(BadChecksums, match="different digest"):
         add_graywolf_checksums(SCRIPT, "0.14.13",
                                {"arm64": "9" * 64, "armhf": "2" * 64, "amd64": "3" * 64})
 

@@ -10,11 +10,13 @@ Milestones only.
   a row. It no longer blocks later releases. The release token must be valid for 27 hours (was 22).
 - Each held stack has its own issue, which takes over from the failure report. A hold ends on the
   next Monday, and a green release lifts it also when the input is back at its pin without a move.
+- An input that cannot move (no usable tag or release, unreadable checksums, a constraints conflict,
+  a library lock that does not compile or adds a library) keeps its pin with an issue, and the rest
+  is released. A pin that left its branch still stops the run. A person's freeze has an issue too.
 - The token variables are set only on the steps that run the bot, no longer workflow-wide.
 - pip and git on third-party code run in a new job `pins` with only a read-only `GITHUB_TOKEN`,
-  never the release token; the plan checks its lock and stops when a library is added or
-  dropped (now a hand item).
-- The constraints check stops on an option, URL or path requirement line in a moved
+  never the release token; the plan checks its lock. An added or dropped library is a hand item.
+- The constraints check refuses an option, URL or path requirement line in a moved
   component's pyproject or requirements.txt; only package names reach pip.
 - The weekly run also moves LHPC's libraries to their newest version inside pyproject's range and
   their major version; a newer major is reported, never moved.

@@ -105,12 +105,6 @@ class Remote:
                            capture_output=True, check=False, timeout=120)
         return r.returncode == 0
 
-    def has_commit(self, remote: str, branch: str, sha: str) -> bool:
-        d = self._repo(remote, branch)
-        r = subprocess.run(["git", "-C", str(d), "cat-file", "-e", f"{sha}^{{commit}}"],
-                           capture_output=True, check=False, timeout=120)
-        return r.returncode == 0
-
     def describe(self, remote: str, branch: str, sha: str) -> str:
         d = self._repo(remote, branch)
         out = self._git(["-C", str(d), "describe", "--tags", "--always", sha], check=False)
@@ -241,6 +235,18 @@ def expired_holds(policy: dict) -> list:
     return sorted(out)
 
 
+def hand_freezes(policy: dict) -> dict:
+    """{key: reason} of every freeze a person wrote: no `held_until`, so it never ends by itself."""
+    out = {}
+    for table in ("source", "extra"):
+        for name, rule in (policy.get(table) or {}).items():
+            key = name if table == "source" else f"extra.{name}"
+            reason = freeze_of(rule or {}, key)[0]
+            if reason and "held_until" not in rule:
+                out[key] = reason
+    return out
+
+
 def freeze_problems(policy: dict) -> list:
     out = []
     for table in ("source", "extra"):
@@ -250,6 +256,27 @@ def freeze_problems(policy: dict) -> list:
             if problem:
                 out.append(problem)
     return out
+
+
+ORPHANED = ("the CURRENT pin is not on its branch any more (orphaned by a force-push?) — a release "
+            "cannot be built on it")
+
+
+def pin_fault(source, remote: Remote) -> str:
+    """Why LHPC's own `pin-validation` would refuse `source`'s current pin, or "". An update may be
+    left out only while the pin that then ships stands: on its branch, and named by its tag (a
+    pin_tag upstream has must be the pin; one that is no tag must end in the pin's short sha)."""
+    at = (source.remote, source.branch)
+    if not remote.is_ancestor(*at, source.pin, remote.branch_tip(*at)):
+        return ORPHANED
+    if source.tag in remote.tags(*at):
+        named = remote.commit_of_tag(*at, source.tag)
+        return "" if named == source.pin else (
+            f"the CURRENT pin's tag {source.tag} now names {named[:9]}, not the pin")
+    sha = source.tag.rsplit("-", 1)[-1].removeprefix("g")
+    if source.tag and not (re.fullmatch(r"[0-9a-f]{7,40}", sha) and source.pin.startswith(sha)):
+        return f"the CURRENT pin's tag {source.tag} is gone upstream"
+    return ""
 
 
 def examine(source, rule: dict, remote: Remote) -> Finding:
@@ -281,38 +308,42 @@ def examine(source, rule: dict, remote: Remote) -> Finding:
                            detail=f"upstream not readable ({exc})"
                                   + (f" — held: {why}" if why else ""), **base)
 
+    def unusable(why: str, **more) -> Finding:
+        """No update this run: the pin is kept while it stands, else a fault."""
+        broken = pin_fault(source, remote)
+        return Finding(status="fault" if broken else "skipped",
+                       detail=f"{why}; {broken or 'pin kept'}", **more, **base)
+
     try:
         tip = remote.branch_tip(source.remote, source.branch)
+        if not remote.is_ancestor(source.remote, source.branch, source.pin, tip):
+            return Finding(status="fault", detail=ORPHANED, **base)
         if track == "tip":
             candidate, tag = tip, ""
         elif track == "tag":
             tag = newest_version_tag(remote.tags(source.remote, source.branch))
             if not tag:
-                return Finding(status="fault", detail="no release-shaped tag upstream", **base)
+                return unusable("no release-shaped tag upstream")
             candidate = remote.commit_of_tag(source.remote, source.branch, tag)
         elif track == "release":
-            rel = remote.latest_release(_repo_of(source.remote))
-            if not rel:
-                return Finding(status="fault", detail="no published non-prerelease release",
-                               **base)
-            tag = rel["tag"]
+            tag = remote.latest_release(_repo_of(source.remote)).get("tag", "")
+            if not tag:
+                return unusable("no published non-prerelease release")
+            if tag not in remote.tags(source.remote, source.branch):
+                return unusable(f"the newest release names the tag {tag}, which upstream does not have")
             candidate = remote.commit_of_tag(source.remote, source.branch, tag)
         else:
             return Finding(status="fault", detail=f"unknown track {track!r}", **base)
 
-        if not remote.has_commit(source.remote, source.branch, source.pin):
-            return Finding(status="fault", candidate=candidate, tag=tag,
-                           detail="the CURRENT pin is not on its branch any more (orphaned by a "
-                                  "force-push?) — a release cannot be built on it", **base)
         if candidate == source.pin:
             return Finding(status="at-pin", candidate=candidate, tag=tag, **base)
         if not remote.is_ancestor(source.remote, source.branch, source.pin, candidate):
-            return Finding(status="fault", candidate=candidate, tag=tag,
-                           detail="the candidate is not a descendant of the current pin — "
-                                  "upstream rewrote history or the tag left the branch", **base)
+            return unusable("the candidate is not a descendant of the current pin — upstream "
+                            "rewrote history or the tag left the branch",
+                            candidate=candidate, tag=tag)
         if not remote.is_ancestor(source.remote, source.branch, candidate, tip):
-            return Finding(status="fault", candidate=candidate, tag=tag,
-                           detail="the candidate is not on the declared branch", **base)
+            return unusable("the candidate is not on the declared branch",
+                            candidate=candidate, tag=tag)
         described = tag or remote.describe(source.remote, source.branch, candidate)
         return Finding(status="move", candidate=candidate, tag=described, **base)
     except RuntimeError as exc:
@@ -386,7 +417,9 @@ def examine_extra(name: str, rule: dict, current: str, remote: Remote) -> Findin
         return _unreadable(exc, base)
 
     if not latest:
-        return Finding(status="fault", detail="upstream published nothing readable", **base)
+        return Finding(status="frozen" if frozen else "skipped",
+                       detail="upstream published nothing readable"
+                              + (f" — held: {frozen}" if frozen else "; pin kept"), **base)
     if latest == current:
         return Finding(status="frozen" if frozen else "at-pin", candidate=latest, tag=latest,
                        detail=f"held: {frozen}" if frozen else "", **base)
@@ -402,9 +435,10 @@ def examine_extra(name: str, rule: dict, current: str, remote: Remote) -> Findin
     # into the manifest as an ordinary move.
     back = _is_backwards(current, latest)
     if back:
-        return Finding(status="fault", candidate=latest, tag=latest,
+        return Finding(status="skipped", candidate=latest, tag=latest,
                        detail=f"upstream's newest is {latest}, behind the pinned {current} "
-                              f"({back}) — a downgrade is never an automatic move", **base)
+                              f"({back}) — a downgrade is never an automatic move; pin kept",
+                       **base)
     if track == "manual":
         return Finding(status="manual", candidate=latest, tag=latest,
                        detail=f"{current} -> {latest} available"

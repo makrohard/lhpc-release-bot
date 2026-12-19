@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -21,7 +22,7 @@ import tempfile
 import time
 import tomllib
 import zipfile
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from . import autofreeze as af
@@ -39,7 +40,7 @@ from .attempt import (
     record_of_labelled_issue,
     recovery_decision,
 )
-from .gh import RUN_VISIBLE_S, GitHub, GitHubError
+from .gh import GET_RETRY_WAITS, RUN_VISIBLE_S, GitHub, GitHubError
 from .redaction import scrub
 
 LHPC = "makrohard/loraham-pi-control"
@@ -67,6 +68,7 @@ def base_ref() -> str:
 
 RELEASE_WORKFLOW = "release.yml"
 MANIFEST = "lhpc/data/manifest.example.toml"
+GRAYWOLF_FETCH = "lhpc/data/scripts/graywolf-fetch.sh"
 LOCK_OUT = "lhpc-lock"                    # the run's refreshed LHPC lock, under ctx.work
 BOT_URL = "https://github.com/" + BOT
 
@@ -373,8 +375,9 @@ def tag_problems(ctx, current: str, version: str, base_sha: str) -> list:
 
 def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str = "", *,
               lhpc: Path, lock_of) -> tuple:
-    """Every input's finding. `lock_of(name)` gives LHPC's refreshed library entries (or a
-    fault text): the `pins` job refreshes them itself, the plan reads that job's output."""
+    """Every input's finding. `lock_of(name)` gives LHPC's refreshed library entries, or a fault
+    text, or why the refreshed lock is refused: the `pins` job refreshes them itself, the plan
+    reads that job's output."""
     sources = mf.pinned_sources(manifest_text)
     dev = [s.path for s in mf.pinned_sources(dev_manifest_text)] if dev_manifest_text else []
     gaps = up.policy_gaps(policy, [s.path for s in sources], dev)
@@ -400,26 +403,67 @@ def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str
 def _lock_finding(name: str, rule: dict, lhpc: Path, remote, lock_of):
     """LHPC's libraries: a freeze in this job's own policy decides first, and then neither the
     refresh runs nor the `pins` output is read."""
-    new, fault = ([], "") if up.freeze_of(rule, f"extra.{name}")[0] else lock_of(name)
-    return pins.lock_finding(name, rule, lhpc, new, remote, fault, ref=base_ref())
+    new, fault, refused = (([], "", "") if up.freeze_of(rule, f"extra.{name}")[0]
+                           else lock_of(name))
+    return pins.lock_finding(name, rule, lhpc, new, remote, fault, refused, ref=base_ref())
 
 
-def _edit(lhpc: Path, moved, version: str, locks: dict) -> list:
+def _keep(found, kept: dict, sources=(), remote=None) -> list:
+    """`found` with every move named in `kept` (key -> why) left at its pin for this run. A git pin
+    is kept only while it stands (`up.pin_fault`); otherwise its finding is a fault."""
+    by_path, out = {s.path: s for s in sources}, []
+    for f in found:
+        if f.moves and f.key in kept:
+            broken = up.pin_fault(by_path[f.key], remote) if f.key in by_path else ""
+            f = replace(f, status="fault" if broken else "skipped",
+                        detail=f"{broken or 'pin kept'}; {kept[f.key]}")
+        out.append(f)
+    return out
+
+
+def _with_retries(download, version: str):
+    """`download(version)` with the usual tries of a read (bot/gh.py)."""
+    for wait in (*GET_RETRY_WAITS, None):
+        try:
+            return download(version)
+        except (OSError, http.client.HTTPException) as exc:     # urllib's errors are OSErrors
+            if wait is None or getattr(exc, "code", 500) < 500:
+                raise
+            time.sleep(wait)
+
+
+def _checksum_data(lhpc: Path, moved) -> tuple:
+    """What the edit needs from the moved releases' own files, downloaded once per job:
+    `({key: data}, {key: why there is none})`. Graywolf: the fetch script with the release's
+    rows; the web client: the sha256 of its `build.tar`, from the artifact, never carried over."""
+    data, kept = {}, {}
+    script = ((lhpc / GRAYWOLF_FETCH).read_text()
+              if any(f.key == "extra.graywolf" for f in moved) else "")
+    for f in moved:
+        try:
+            if f.key == "extra.graywolf":
+                data[f.key] = mf.add_graywolf_checksums(
+                    script, f.candidate, _with_retries(_graywolf_sums, f.candidate))
+            elif f.key == "extra.meshtastic-web":
+                data[f.key] = _with_retries(_meshtastic_web_sha, f.candidate)
+        except (OSError, http.client.HTTPException, mf.BadChecksums) as exc:
+            kept[f.key] = f"the checksums of {f.candidate} could not be had ({exc})"
+    return data, kept
+
+
+def _edit(lhpc: Path, moved, version: str, locks: dict, sums: dict) -> list:
     """The candidate's edit in the checkout: the manifest pins, LHPC's lock (only from checked
-    entries, `locks` by input name), the changelog and the version. Returns the bullets. The
-    plan and the `pins` job make the same edit, so `pins` checks what the plan pushes."""
+    entries, `locks` by input name), the changelog and the version. `sums` = `_checksum_data`.
+    Returns the bullets. The plan and the `pins` job make the same edit, so `pins` checks what the
+    plan pushes."""
     manifest_p = lhpc / MANIFEST
-    script_p = lhpc / "lhpc" / "data" / "scripts" / "graywolf-fetch.sh"
     text = manifest_p.read_text()
     gw = next((f for f in moved if f.key == "extra.graywolf"), None)
     if gw:
-        sums = _graywolf_sums(gw.candidate)
-        script_p.write_text(mf.add_graywolf_checksums(script_p.read_text(), gw.candidate, sums))
+        (lhpc / GRAYWOLF_FETCH).write_text(sums[gw.key])
         text = mf.set_graywolf_version(text, gw.current, gw.candidate)
     try:
-        # The web digest is the release's own build.tar, which the fetch script re-checks on
-        # every install. Computed here from the artifact itself, never carried over.
-        text = edit_manifest(text, moved, _meshtastic_web_sha)
+        text = edit_manifest(text, moved, lambda _version: sums["extra.meshtastic-web"])
     except mf.Unreadable as exc:
         # Both moves also write the value LHPC records in the completion marker. A controller
         # that predates `build_inputs` has no such line, and editing only half of the pair would
@@ -467,18 +511,25 @@ def _pins_output() -> dict:
         out = json.loads(os.environ.get("PINS", ""))
     except ValueError:
         out = None
-    if not isinstance(out, dict) or not isinstance(out.get("locks"), dict):
+    if not isinstance(out, dict) or not all(isinstance(out.get(k), dict) for k in ("locks", "kept")):
         raise Stop("plan", "the `pins` job's output is not readable.",
                    "Read its log, then re-run. Nothing was pushed.", code="pins-job")
     return out
 
 
+def _why(exc: pins.CheckFailed) -> str:
+    return f"{exc.observed}\n{exc.detail}".strip()
+
+
 def stage_pins(ctx: Ctx) -> int:
     """The `pins` job: everything that runs pip or git on third-party code. It reads
     upstream, refreshes LHPC's lock and, when a run may push (not `watch-only`) and something
-    moved, makes the plan's edit and runs both Python pin checks on it. It writes ONE output,
-    `pins` (JSON), and publishes nothing; the plan reports and decides."""
-    out = {"lhpc": "", "moved": {}, "locks": {}, "checked": False, "summary": [], "stop": None}
+    moved, tries each moved input alone against its constraints, makes the plan's edit with those
+    that fit and runs both Python pin checks on it. It writes ONE output, `pins` (JSON), and
+    publishes nothing; the plan reports and decides. `kept` = the moves left out, with the reason;
+    `refused` in a lock's entry = the committed lock ships."""
+    out = {"lhpc": "", "moved": {}, "kept": {}, "locks": {}, "checked": False, "summary": [],
+           "stop": None}
     try:
         lhpc = ctx.clone(LHPC, base_ref())
         out["lhpc"] = git("rev-parse", "HEAD", cwd=lhpc)
@@ -489,37 +540,47 @@ def stage_pins(ctx: Ctx) -> int:
 
         def refresh(name: str) -> tuple:
             try:
-                _old, locks[name] = pins.refresh_lock(lhpc, ctx.work / LOCK_OUT, ref=base_ref())
+                pins.refresh_lock(lhpc, ctx.work / LOCK_OUT, ref=base_ref())
+                text = (ctx.work / LOCK_OUT / pins.LOCK).read_text()
+                entries = pins.checked_lock(lhpc, text, ref=base_ref())
             except pins.CheckFailed as exc:
-                out["locks"][name] = {"fault": f"{exc.observed}\n{exc.detail}".strip()}
-                return [], out["locks"][name]["fault"]
-            out["locks"][name] = {"text": (ctx.work / LOCK_OUT / pins.LOCK).read_text()}
-            return locks[name], ""
+                refused = isinstance(exc, pins.InputFailed)
+                out["locks"][name] = {"refused" if refused else "fault": _why(exc)}
+                return [], "" if refused else _why(exc), _why(exc) if refused else ""
+            out["locks"][name], locks[name] = {"text": text}, entries
+            return entries, "", ""
 
         found, _ = _findings(ctx, manifest_p.read_text(), policy, dev_manifest, lhpc=lhpc,
                              lock_of=refresh)
         out["moved"] = _moved_inputs(found, policy)
         moved = [f for f in found if f.moves]
         if ctx.mode != "watch-only" and moved and not any(f.status == "fault" for f in found):
+            sums, out["kept"] = _checksum_data(lhpc, moved)
+            clock = pins.Clock()                       # one bound for all checks
             try:
-                version = cl.next_patch(cl.current_version(
-                    (lhpc / "pyproject.toml").read_text()))
-                _edit(lhpc, moved, version, locks)
-            except Exception as exc:                   # noqa: BLE001
-                # Not this job's to report: the plan makes the same edit and meets it there,
-                # or returns before it (a held version).
-                print(f"pins: the edit failed ({type(exc).__name__}: {exc}); not checked")
-                ctx.out(pins=json.dumps(out))
-                return 0
-            out["checked"] = True
-            try:
-                clock = pins.Clock()                   # one bound for both checks
-                out["summary"] = [
-                    pins.check_lock(lhpc, clock=clock, ref=base_ref()),
-                    pins.check_constraints(lhpc, manifest_p.read_text(), moved, clock=clock)]
+                for f in moved:
+                    try:
+                        pins.check_constraints(lhpc, manifest_p.read_text(), [f], clock=clock)
+                    except pins.InputFailed as exc:
+                        out["kept"][f.key] = _why(exc)
+                if moved := [f for f in moved if f.key not in out["kept"]]:
+                    try:
+                        version = cl.next_patch(cl.current_version(
+                            (lhpc / "pyproject.toml").read_text()))
+                        _edit(lhpc, moved, version, locks, sums)
+                    except Exception as exc:           # noqa: BLE001
+                        # Not this job's to report: the plan makes the same edit and meets it
+                        # there, or returns before it (a held version).
+                        print(f"pins: the edit failed ({type(exc).__name__}: {exc}); not checked")
+                        ctx.out(pins=json.dumps(out))
+                        return 0
+                    out["summary"] = [
+                        pins.check_lock(lhpc, clock=clock, ref=base_ref()),
+                        pins.check_constraints(lhpc, manifest_p.read_text(), moved, clock=clock)]
             except pins.CheckFailed as exc:
                 out["stop"] = {"observed": exc.observed, "next_action": exc.next_action,
                                "detail": exc.detail}
+            out["checked"] = True
     except Stop as stop:
         # The plan meets the same stop itself (same reads, same edit) and reports it.
         print(f"pins: stopped at {stop.stage}: {stop.observed}")
@@ -528,11 +589,19 @@ def stage_pins(ctx: Ctx) -> int:
 
 
 DEGRADED = "degraded"
+DEGRADED_INFO = ("Informational: it holds and blocks nothing, and closes itself when a run no "
+                 "longer sees it.")
+DEGRADED_SAYS = {
+    "source": ("The input stays at its pin and the rest is released. Every run tries it again; a "
+               "full run that can use the input closes this issue."),
+    "freeze": ("A person's `freeze` line in policy.toml holds this input until the line is deleted: "
+               "it never ends by itself. A full run after that closes this issue."),
+}
 PERSISTENT_AFTER = 3        # occurrences of the same degraded state before its issue says so
 
 
 def _degraded(ctx: Ctx, kind: str, seen: dict, examined) -> None:
-    """One informational issue per degraded state of this kind (a source skipped as unreachable,
+    """One informational issue per degraded state of this kind (a source that kept its pin,
     a gate left unproven by an external outage): opened at the first occurrence, a comment per
     run that sees it again, `PERSISTENT` in the title from the third occurrence, closed by the
     first run that no longer sees it. It never holds, freezes or blocks anything.
@@ -550,10 +619,9 @@ def _degraded(ctx: Ctx, kind: str, seen: dict, examined) -> None:
         for key, why in sorted(seen.items()):
             issue = by_key.get(key)
             if issue is None:
-                ctx.bot_gh.create_issue(BOT, prefix + key,
-                                        f"Seen in {ctx.run_url}: {why}\n\nInformational: it "
-                                        f"holds and blocks nothing, and closes itself when a run "
-                                        f"no longer sees it.\n{mark}", [DEGRADED])
+                ctx.bot_gh.create_issue(BOT, prefix + key, f"Seen in {ctx.run_url}: {why}\n\n"
+                                        f"{DEGRADED_SAYS.get(kind, DEGRADED_INFO)}\n{mark}",
+                                        [DEGRADED])
                 continue
             notes = [issue.get("body") or ""] + [
                 c.get("body", "") for c in ctx.bot_gh.comments(BOT, issue["number"])]
@@ -698,26 +766,38 @@ def stage_plan(ctx: Ctx) -> int:
                        "Re-run. Nothing was pushed.", code="pins-stale")
         if "fault" in got:
             return [], (f"{pins.LOCK} could not be refreshed in the `pins` job:\n"
-                        + pins.fenced(str(got["fault"]), pins.LOCK_DIFF_MAX))
+                        + pins.fenced(str(got["fault"]), pins.LOCK_DIFF_MAX)), ""
+        if "refused" in got:
+            return [], "", pins.fenced(str(got["refused"]), pins.LOCK_DIFF_MAX)
         try:
             locks[name] = pins.checked_lock(lhpc, str(got.get("text", "")), ref=base_ref())
         except pins.CheckFailed as exc:
             raise Stop("plan", exc.observed, exc.next_action, exc.detail, code="pins-lock") from None
-        return locks[name], ""
+        return locks[name], "", ""
 
-    found, remote = _findings(ctx, manifest_p.read_text(), policy, dev_manifest, lhpc=lhpc,
-                              lock_of=lock_of)
+    manifest_text = manifest_p.read_text()
+    found, remote = _findings(ctx, manifest_text, policy, dev_manifest, lhpc=lhpc, lock_of=lock_of)
     if pins_out.get("lhpc") != base_sha or pins_out.get("moved") != _moved_inputs(found, policy):
         raise Stop("plan", "upstream or LHPC moved between the `pins` job and this one.",
                    "Re-run. Nothing was pushed.", code="pins-stale")
+    # Compared first, on every move. Only then are the inputs left out that the `pins` job could
+    # not prepare: its output can withhold a move this job found itself, and say nothing else.
+    found = _keep(found, {key: "the `pins` job could not prepare the update:\n"
+                               + pins.fenced(str(why), pins.LOCK_DIFF_MAX)
+                          for key, why in pins_out["kept"].items()},
+                  mf.pinned_sources(manifest_text), remote)
+    sums = {}
+    if ctx.mode != "watch-only":
+        sums, kept = _checksum_data(lhpc, [f for f in found if f.moves])
+        found = _keep(found, kept)
 
     faults = [f for f in found if f.status == "fault"]
     moved = [f for f in found if f.moves]
     if faults:
         raise Stop("watch", "an upstream input could not be judged:\n\n"
                    + "\n".join(f"- `{f.key}`: {f.detail}" for f in faults),
-                   "Fix the upstream situation (an orphaned pin, a rewritten branch, an "
-                   "unreachable remote) or adjust policy.toml, then re-run.",
+                   "Fix the upstream situation (an orphaned pin, a pin's tag that is gone or moved, "
+                   "a refused read) or adjust policy.toml, then re-run.",
                    findings=found, code="input-unjudged")
 
     ctx.summary(rp.summary(found, "No pin has moved" if not moved else
@@ -725,6 +805,9 @@ def stage_plan(ctx: Ctx) -> int:
                            extra="\n".join(f.notes for f in found if f.notes)))
     if ctx.mode == "full":
         _degraded(ctx, "source", {f.key: f.detail for f in found if f.status == "skipped"},
+                  examined={f.key for f in found})
+        held = up.hand_freezes(policy)
+        _degraded(ctx, "freeze", {f.key: held[f.key] for f in found if f.key in held},
                   examined={f.key for f in found})
     if ctx.mode == "watch-only":
         ctx.out(proceed="false")
@@ -775,7 +858,7 @@ def stage_plan(ctx: Ctx) -> int:
     branch = f"pins/{version}-{ctx.run_id}"
 
     # ---- the edit -------------------------------------------------------------------------
-    bullets = _edit(lhpc, moved, version, locks)
+    bullets = _edit(lhpc, moved, version, locks, sums)
 
     # LHPC's own contract for a pin: the file must still parse and every consumer must agree.
     mf.pinned_sources(manifest_p.read_text())
@@ -928,7 +1011,7 @@ def _graywolf_sums(version: str) -> dict:
     import urllib.request
     url = (f"https://github.com/chrissnell/graywolf/releases/download/v{version}/checksums.txt")
     with urllib.request.urlopen(url, timeout=60) as r:             # noqa: S310 (fixed host)
-        text = r.read().decode()
+        text = r.read().decode(errors="replace")      # not text = no usable row
     out = {}
     for line in text.splitlines():
         parts = line.split()

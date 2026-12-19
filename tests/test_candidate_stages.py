@@ -7,9 +7,14 @@ attempt's base. The upstream scan, LHPC's pin contract and its Python checks are
 whether a candidate exists, not how its commits are shaped. Real git, a real bare origin."""
 from __future__ import annotations
 
+import hashlib
+import http.client
+import io
 import json
+import os
 import re
 import subprocess
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -532,7 +537,7 @@ def _pins_plan(tmp_path, monkeypatch, *, rule=LIB_RULE, mode="full"):
     monkeypatch.setattr(pc, "refresh_lock", never)
     ctx.mode = mode
     good = {"lhpc": cli.git("rev-parse", "HEAD", cwd=lhpc), "moved": {"src/cli": SHA},
-            "locks": {"lhpc-libraries": {"text": REFRESHED}}, "checked": True,
+            "kept": {}, "locks": {"lhpc-libraries": {"text": REFRESHED}}, "checked": True,
             "summary": ["requirements.txt is current."], "stop": None}
     return lhpc, ctx, good
 
@@ -840,7 +845,9 @@ def test_the_pins_job_reports_moves_lock_and_checks(tmp_path, monkeypatch):
     assert out["moved"] == {"src/cli": SHA} and out["checked"] is True and out["stop"] is None
     assert out["locks"] == {"lhpc-libraries": {"text": REFRESHED}}
     assert out["lhpc"] == cli.git("rev-parse", "HEAD", cwd=lhpc)
-    assert calls == ["refresh", "check_lock", "check_constraints"]
+    # each of the two moves alone against its constraints first, then both checks on the edit
+    assert calls == ["refresh", "check_constraints", "check_constraints", "check_lock",
+                     "check_constraints"]
     assert out["summary"] == ["check_lock ok", "check_constraints ok"]
 
 
@@ -860,3 +867,512 @@ def test_watch_only_pins_runs_no_check(tmp_path, monkeypatch):
 def test_an_own_freeze_skips_the_refresh_in_pins(tmp_path, monkeypatch):
     out, calls, _lhpc = _pins_job(tmp_path, monkeypatch, rule={**LIB_RULE, "freeze": "x"})
     assert "refresh" not in calls and out["locks"] == {}
+
+
+# ---- one input that cannot move is kept, the rest is released (both jobs, real git) ------------
+
+KEEP_MANIFEST = '''
+[[stack]]
+id = "s"
+
+  [stack.binary]
+  index_url = "https://github.com/makrohard/lhpc-binaries/releases/download/binaries/index-v3.json"
+
+  [[stack.component]]
+  id = "cli"
+  build_steps = [ {{ argv = [".venv/bin/pip", "install", "-c", "{{asset}}/cli-constraints.txt", "."] }} ]
+    [stack.component.source]
+    path = "src/cli"
+    pin_commit = "{cli.pin}"
+    pin_tag = "{cli.tag}"
+    remote = "{cli.path}"
+
+  [[stack.component]]
+  id = "good"
+    [stack.component.source]
+    path = "src/good"
+    pin_commit = "{good.pin}"
+    pin_tag = "{good.tag}"
+    remote = "{good.path}"
+
+  [[stack.component]]
+  id = "graywolf"
+  build_marker = "graywolf-1.0.0"
+  build_steps = [ {{ argv = ["bash", "{{asset}}/scripts/graywolf-fetch.sh", "1.0.0"] }} ]
+
+  [[stack.component]]
+  id = "meshtastic"
+  build_steps = [ {{ argv = [".venv/bin/pip", "install", "meshtastic==2.7.11"] }} ]
+
+  [[stack.component]]
+  id = "meshtastic-web"
+  build_steps = [
+    {{ argv = ["bash", "{{asset}}/scripts/meshtastic-web-assets.sh", "{{runtime}}/web", "2.7.2", "{zeros}"], announce = "web client v2.7.2" }},
+  ]
+'''
+GRAYWOLF_SCRIPT = 'case "$1" in\n' + "".join(
+    f'  1.0.0/{arch}) echo "{"1" * 64}" ;;\n' for arch in ("arm64", "armhf", "amd64")) + "esac\n"
+
+
+class _Upstream:
+    """A real upstream repository: the pin (tagged v1.0) and one commit after it on `main`."""
+
+    def __init__(self, path: Path, needs="fixture-core>=1.0"):
+        self.path, self.tag = path, "v1.0"
+        path.mkdir()
+        git("init", "-q", "-b", "main", ".", cwd=path)
+        self.old = self.commit("old")
+        self.pin = self.commit("pin")
+        git("tag", "v1.0", cwd=path)
+        self.tip = self.commit("tip", needs)
+
+    def commit(self, name, needs="fixture-core>=1.0"):
+        write(self.path, "pyproject.toml", f'[project]\nname = "{name}"\ndependencies = ["{needs}"]\n')
+        git("add", "-A", cwd=self.path)
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", name,
+            cwd=self.path)
+        return git("rev-parse", "HEAD", cwd=self.path)
+
+    def rewrite(self):
+        """A force-push: `main` starts over before the pin, which only its tag still reaches."""
+        git("reset", "-q", "--hard", self.old, cwd=self.path)
+        return self.commit("rewritten")
+
+
+class _World:
+    """Everything outside the two jobs: LHPC's origin, two upstream repositories, the releases,
+    the downloads, and the processes the Python checks start. git is real; pip is not."""
+
+    def __init__(self, tmp: Path, origin: Path, monkeypatch):
+        self.tmp, self.origin, self.m = tmp, origin, monkeypatch
+        self.cli = _Upstream(tmp / "cli-upstream")
+        self.good = _Upstream(tmp / "good-upstream")
+        self.policy = {"source": {"src/cli": {"track": "tip"}, "src/good": {"track": "tip"}},
+                       "extra": {"lhpc-libraries": dict(LIB_RULE),
+                                 "graywolf": {"kind": "github-release", "repo": "o/graywolf",
+                                              "track": "release"},
+                                 "meshtastic-web": {"kind": "github-release", "repo": "o/web",
+                                                    "track": "release"}}}
+        self.releases = {"o/graywolf": "v1.0.0", "o/web": "v2.7.2"}
+        self.files = {"checksums.txt": "".join(f"{'2' * 64} graywolf_1.1.0_{a}.deb\n"
+                                               for a in ("arm64", "armhf", "amd64")).encode(),
+                      "build.tar": b"the web client"}        # an exception is raised
+        self.fetched, self.locks_checked = [], []
+        self.refreshed = COMMITTED                           # what `--upgrade` compiles to
+        self.calls = {}                                      # word in an argv -> its result
+        self.spent_at = ""                                   # the clock runs out at this call
+        self.issues, self.clocks = [], []
+
+    def process(self, argv, cwd=None, timeout=None):
+        said = next((r for word, r in self.calls.items() if word in argv), None)
+        if said:
+            return subprocess.CompletedProcess(argv, *said)
+        out = ""
+        if argv[0] == "git":
+            return subprocess.run(argv, capture_output=True, text=True, check=False)
+        if argv[1] == "-c":
+            out = "/usr/bin/python3.13\n3.13.5 (main)\n"
+        elif "compile" in argv:
+            lock = Path(argv[argv.index("--output-file") + 1])
+            if "--upgrade" in argv:
+                lock.write_text(self.refreshed)
+            else:
+                self.locks_checked.append(lock.read_text())  # current: the compile changes nothing
+        elif "--dry-run" in argv and "fixture-core>=2.0" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "ERROR: ResolutionImpossible")
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    def urlopen(self, url, timeout):
+        name = url.rsplit("/", 1)[1]
+        self.fetched.append(name)
+        said = self.files[name]
+        if isinstance(said, list):                           # one answer per download
+            said = said.pop(0)
+        if isinstance(said, Exception):
+            raise said
+        return io.BytesIO(said)
+
+    def run(self, mode="full", between=lambda: None):
+        """Both jobs: `stage_pins`, then `stage_plan` on its output. Returns the plan's ctx, or
+        the `Stop` it raised."""
+        self.m.setattr(cli.up, "load_policy", lambda path: self.policy)
+        self.m.setattr(cli.up.Remote, "latest_release",
+                       lambda _self, repo: {"tag": self.releases[repo]} if self.releases.get(repo)
+                       else {})
+        self.m.setattr(cli.up.Remote, "latest_pypi", staticmethod(lambda package: ""))
+        self.m.setattr(cli, "tag_problems", lambda *a, **k: [])
+        self.m.setattr("urllib.request.urlopen", self.urlopen)
+        self.m.setattr(cli.time, "sleep", lambda s: None)
+        real = cli.pins.Clock.call
+
+        def call(clock, runner, argv, cwd=None):
+            self.clocks.append(clock)
+            if self.spent_at and self.spent_at in argv:
+                clock.end = 0
+            return real(clock, self.process, argv, cwd)
+        self.m.setattr(cli.pins.Clock, "call", call)
+
+        side = self.tmp / "side"
+        git("clone", "-q", str(self.origin), str(side), cwd=self.tmp)
+        data = cli.MANIFEST.rsplit("/", 1)[0]
+        write(side, cli.MANIFEST, KEEP_MANIFEST.format(cli=self.cli, good=self.good, zeros="0" * 64))
+        write(side, f"{data}/scripts/graywolf-fetch.sh", GRAYWOLF_SCRIPT)
+        write(side, f"{data}/cli-constraints.txt", "fixture-core==1.9\n")
+        write(side, "requirements.txt", COMMITTED)
+        git("add", "-A", cwd=side)
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "pins",
+            cwd=side)
+        git("push", "-q", "origin", "HEAD:main", "HEAD:dev", cwd=side)
+        work = self.tmp / "plan"
+        work.mkdir()
+        ctx = _KeepCtx(self.origin, work, mode=mode)
+        ctx.issues = self.issues
+        run_pins_job(ctx, self.m)
+        between()
+        try:
+            assert cli.stage_plan(ctx) == 0
+        except cli.Stop as stop:
+            assert ctx.att is None, "a stopped plan left an attempt"
+            return stop
+        return ctx
+
+
+class _KeepCtx(_Ctx):
+    """`_Ctx` with an issue store."""
+    run_url = "https://github.com/o/bot/actions/runs/5000"
+
+    def open_issues(self, repo, label):
+        return [i for i in self.issues if i["state"] == "open" and label in i["labels"]]
+
+    def create_issue(self, repo, title, body, labels):
+        self.issues.append({"number": len(self.issues) + 1, "title": title, "body": body,
+                            "labels": labels, "state": "open"})
+        return self.issues[-1]
+
+    def update_issue(self, repo, number, **fields):
+        self.issues[number - 1].update(fields)
+
+    def comments(self, repo, number):
+        return []
+
+    def comment(self, repo, number, body):
+        pass
+
+    def open_titles(self):
+        return sorted(i["title"] for i in self.issues if i["state"] == "open")
+
+
+@pytest.fixture
+def world(tmp_path, origin, monkeypatch):
+    return _World(tmp_path, origin, monkeypatch)
+
+
+def _conflict(w):
+    w.cli.tip = w.cli.commit("needs more", "fixture-core>=2.0")
+
+
+def _conflict_under_a_describe_name(w):
+    _conflict(w)
+    w.cli.tag = f"v0.9-1-g{w.cli.pin[:7]}"
+
+
+def _conflict_whose_cause_run_times_out(w):
+    _conflict(w)
+    w.calls["fixture-core>=2.0"] = (1, "", "ERROR: ResolutionImpossible")
+    real = w.process
+
+    def process(argv, cwd=None, timeout=None):
+        if "--dry-run" in argv and "--quiet" not in argv:
+            return subprocess.CompletedProcess(argv, 124, "", "timed out after 300 s")
+        return real(argv, cwd, timeout)
+    w.process = process
+
+
+def _unfetchable(w):
+    w.calls["fetch"] = (128, "", "fatal: remote error: not our ref")
+
+
+def _not_a_descendant(w):
+    w.policy["source"]["src/cli"] = {"track": "tag"}
+    git("tag", "v2.0", w.cli.old, cwd=w.cli.path)
+
+
+def _a_release_without_its_tag(w):
+    w.policy["source"]["src/cli"] = {"track": "release"}
+    w.m.setattr(cli.up, "_repo_of", lambda url: "o/cli")        # a local path is no GitHub remote
+    w.releases["o/cli"] = "v9.0"
+
+
+def _no_release(w):
+    _a_release_without_its_tag(w)
+    w.releases["o/cli"] = ""
+
+
+def _graywolf_answers(*answers):
+    def given(w):
+        w.releases["o/graywolf"], w.files["checksums.txt"] = "v1.1.0", list(answers) * 2
+    given.__name__ = f"graywolf-answers-{answers[0]!s:.12}"
+    return given
+
+
+def _http(code):
+    return urllib.error.HTTPError("https://h/checksums.txt", code, "no", None, None)
+
+
+def _an_older_graywolf(w):
+    w.releases["o/graywolf"] = "v0.9.0"
+
+
+def _nothing_published(w):
+    w.releases["o/graywolf"] = ""
+
+
+def _web_without_its_tar(w):
+    w.releases["o/web"], w.files["build.tar"] = "v2.8.0", _http(404)
+
+
+def _lock_with_a_new_library(w):
+    w.refreshed = REFRESHED + f"zz-new==1.0 \\\n    --hash={_h('5')}\n"
+
+
+def _lock_that_does_not_compile(w):
+    w.calls["--upgrade"] = (1, "", "no matching dist")
+
+
+@pytest.mark.parametrize("given, key, why", [
+    (_conflict, "src/cli", "could not be resolved against cli-constraints.txt"),
+    (_conflict_under_a_describe_name, "src/cli", "could not be resolved"),
+    (_conflict_whose_cause_run_times_out, "src/cli", "could not be resolved"),
+    (_unfetchable, "src/cli", "could not be fetched"),
+    (_not_a_descendant, "src/cli", "not a descendant"),
+    (_a_release_without_its_tag, "src/cli", "v9.0"),
+    (_no_release, "src/cli", "no published"),
+    (_graywolf_answers(_http(404)), "extra.graywolf", "404"),
+    (_graywolf_answers(b"2222 graywolf_1.1.0_arm64.deb\n"), "extra.graywolf", "no checksum for armhf"),
+    (_graywolf_answers(b"\xff\xfe no text"), "extra.graywolf", "no checksum for arm64"),
+    (_an_older_graywolf, "extra.graywolf", "behind the pinned 1.0.0"),
+    (_nothing_published, "extra.graywolf", "published nothing readable"),
+    (_web_without_its_tar, "extra.meshtastic-web", "404"),
+    (_lock_with_a_new_library, "extra.lhpc-libraries", "adds, drops or repeats a library"),
+    (_lock_that_does_not_compile, "extra.lhpc-libraries", "no matching dist"),
+], ids=lambda v: v.__name__.strip("_") if callable(v) else v[:12])
+def test_an_input_that_cannot_move_keeps_its_pin_and_the_rest_is_released(world, given, key, why):
+    given(world)
+    ctx = world.run()
+    assert not isinstance(ctx, cli.Stop), ctx
+    assert ctx.att.moved_keys == [k for k in ("src/cli", "src/good") if k != key]
+    candidate = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST}", cwd=world.origin)
+    assert world.good.tip in candidate and (world.cli.pin in candidate) == (key == "src/cli")
+    assert '"1.0.0"' in candidate and '"2.7.2"' in candidate
+    assert git("show", f"{ctx.att.candidate_sha}:requirements.txt", cwd=world.origin) == \
+        COMMITTED.strip()
+    assert world.locks_checked == [COMMITTED]                # the lock that ships was checked
+    assert ctx.open_titles() == [f"degraded source: {key}"]
+    assert why in world.issues[0]["body"] and "the rest is released" in world.issues[0]["body"]
+    assert any(f"- `{key}` — " in s for s in ctx.summaries)
+
+
+def test_a_checksum_that_fails_only_in_the_plan_keeps_that_pin(world):
+    world.releases["o/graywolf"] = "v1.1.0"
+
+    def gone():
+        world.files["checksums.txt"] = _http(404)
+    ctx = world.run(between=gone)
+    assert ctx.att.moved_keys == ["src/cli", "src/good"]
+    assert ctx.open_titles() == ["degraded source: extra.graywolf"]
+
+
+@pytest.mark.parametrize("answer, tries", [
+    (_http(503), 4), (_http(404), 1), (urllib.error.URLError("no route"), 4),
+    (http.client.IncompleteRead(b"half"), 4)], ids=["503", "404", "no-connection", "cut-off"])
+def test_a_download_that_keeps_failing_gets_the_usual_tries_then_keeps_the_pin(world, answer, tries):
+    world.releases["o/graywolf"], world.files["checksums.txt"] = "v1.1.0", answer
+    ctx = world.run()
+    assert world.fetched == ["checksums.txt"] * tries
+    assert ctx.open_titles() == ["degraded source: extra.graywolf"]
+
+
+@pytest.mark.parametrize("mode, fetched", [("dry-run", 2), ("watch-only", 0)])
+def test_only_a_full_run_writes_an_issue_and_a_watch_only_run_downloads_nothing(world, mode, fetched):
+    _no_release(world)
+    world.policy["source"]["src/good"]["freeze"] = "waits for the field test"
+    world.releases["o/graywolf"] = "v1.1.0"
+    assert not isinstance(world.run(mode=mode), cli.Stop)
+    assert world.issues == [] and len(world.fetched) == fetched
+
+
+def test_every_usable_input_moves_with_its_own_downloads(world):
+    # one download that fails once is tried again; each job fetches each file for itself, once
+    world.refreshed = REFRESHED
+    world.releases.update({"o/graywolf": "v1.1.0", "o/web": "v2.8.0"})
+    good = world.files["checksums.txt"]
+    world.files["checksums.txt"] = [_http(503), good, good]
+    ctx = world.run()
+    assert sorted(ctx.att.moved_keys) == ["extra.graywolf", "extra.lhpc-libraries",
+                                          "extra.meshtastic-web", "src/cli", "src/good"]
+    assert world.fetched.count("checksums.txt") == 3 and world.fetched.count("build.tar") == 2
+    assert len({id(c) for c in world.clocks}) == 2          # the refresh's, and one for all checks
+    candidate = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST}", cwd=world.origin)
+    assert hashlib.sha256(b"the web client").hexdigest() in candidate
+    script = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST.rsplit('/', 1)[0]}"
+                         "/scripts/graywolf-fetch.sh", cwd=world.origin)
+    assert f'1.1.0/armhf) echo "{"2" * 64}"' in script and ctx.open_titles() == []
+
+
+def test_a_run_that_keeps_every_move_is_one_without_an_update(world):
+    _conflict(world)
+    world.good.pin, world.good.tag = world.good.tip, f"g{world.good.tip[:7]}"
+    ctx = world.run()
+    assert ctx.att is None and ctx.dispatched == []
+    assert ctx.open_titles() == ["degraded source: src/cli"]
+
+
+# ---- a pin LHPC's own validation would refuse still stops --------------------------------------
+
+def _force_push(w):
+    w.policy["source"]["src/cli"] = {"track": "tag"}
+    w.cli.rewrite()
+
+
+def _force_push_with_a_new_tag(w):
+    _force_push(w)
+    git("tag", "v2.0", cwd=w.cli.path)
+
+
+def _our_tag_deleted(w):
+    w.policy["source"]["src/cli"] = {"track": "tag"}
+    git("tag", "-d", "v1.0", cwd=w.cli.path)
+
+
+def _our_tag_moved_off_the_branch(w):
+    w.policy["source"]["src/cli"] = {"track": "tag"}
+    git("checkout", "-q", "-b", "side", w.cli.pin, cwd=w.cli.path)
+    w.cli.commit("side")
+    git("tag", "-f", "v1.0", cwd=w.cli.path)
+    git("checkout", "-q", "main", cwd=w.cli.path)
+
+
+def _our_tag_moved_forward_and_a_conflict(w):
+    _conflict(w)
+    git("tag", "-f", "v1.0", cwd=w.cli.path)
+
+
+def _pinned_by(tag):
+    def given(w):
+        _conflict(w)
+        w.cli.tag = tag.format(pin=w.cli.pin)
+    given.__name__ = f"conflict-pinned-by-{tag}"
+    return given
+
+
+def _branch_gone(w):
+    git("branch", "-m", "main", "trunk", cwd=w.cli.path)
+
+
+@pytest.mark.parametrize("given, why", [
+    (_force_push, "not on its branch"),
+    (_force_push_with_a_new_tag, "not on its branch"),
+    (_our_tag_deleted, "v1.0 is gone upstream"),
+    (_our_tag_moved_off_the_branch, "v1.0 now names"),
+    (_our_tag_moved_forward_and_a_conflict, "v1.0 now names"),
+    (_pinned_by("v0.9-1-g{pin:.6}"), "is gone upstream"),          # too short to name a commit
+    (_pinned_by("v0.9-1-g0000000"), "is gone upstream"),           # another commit's
+    (_branch_gone, "couldn't find remote ref"),
+], ids=lambda v: v.__name__.strip("_") if callable(v) else v[:12])
+def test_a_pin_that_no_longer_stands_stops_the_plan(world, given, why):
+    given(world)
+    stop = world.run()
+    assert isinstance(stop, cli.Stop) and stop.code == "input-unjudged"
+    assert "`src/cli`" in stop.observed and why in stop.observed
+
+
+# ---- a fault of our own tools or policy is never the input's -----------------------------------
+
+def _no_tool(word, code=1):
+    def given(w):
+        w.calls[word] = (code, "", "broken")
+    given.__name__ = f"{word}-{code}"
+    return given
+
+
+def _spent(word):
+    def given(w):
+        w.spent_at = word
+    given.__name__ = f"spent-at-{word}"
+    return given
+
+
+def _token(w):
+    w.m.setenv("AUTO_RELEASE_TOKEN", "t")
+
+
+def _unknown_track(w):
+    w.policy["source"]["src/cli"] = {"track": "nightly"}
+
+
+@pytest.mark.parametrize("given", [
+    _no_tool("-c"), _no_tool("venv"), _no_tool("--disable-pip-version-check"),
+    _no_tool("--upgrade", 124), _no_tool("--upgrade", 127), _spent("--upgrade"), _token,
+    _unknown_track], ids=lambda g: g.__name__.strip("_"))
+def test_a_broken_tool_in_the_lock_refresh_or_an_unknown_track_stops(world, given):
+    given(world)
+    stop = world.run()
+    assert isinstance(stop, cli.Stop) and stop.code == "input-unjudged"
+
+
+@pytest.mark.parametrize("given", [
+    _no_tool("-c"), _no_tool("venv"), _no_tool("init", 128), _no_tool("fetch", 124),
+    _no_tool("--dry-run", 124), _spent("--dry-run"), _token], ids=lambda g: g.__name__.strip("_"))
+def test_a_broken_tool_in_the_constraints_check_stops(world, given):
+    world.policy["extra"]["lhpc-libraries"]["freeze"] = "no refresh: the constraints check is first"
+    given(world)
+    stop = world.run()
+    assert isinstance(stop, cli.Stop) and stop.stage == "prepare"
+
+
+# ---- the plan reads `kept` as untrusted --------------------------------------------------------
+
+def _edited_output(m, **change):
+    def edit():
+        m.setenv("PINS", json.dumps({**json.loads(os.environ["PINS"]), **change}))
+    return edit
+
+
+def test_a_kept_key_the_plan_did_not_find_moving_changes_nothing(world):
+    ctx = world.run(between=_edited_output(world.m, kept={"extra.graywolf": "x", "src/none": "y"}))
+    assert ctx.att.moved_keys == ["src/cli", "src/good"] and ctx.open_titles() == []
+
+
+@pytest.mark.parametrize("change, moved", [
+    ({"kept": {"src/cli": "```\n# a heading"}}, ["src/good"]),
+    ({"locks": {"lhpc-libraries": {"refused": "```\n# a heading"}}}, ["src/cli", "src/good"]),
+], ids=["kept", "refused-lock"])
+def test_a_text_of_the_pins_job_is_fenced(world, change, moved):
+    ctx = world.run(between=_edited_output(world.m, **change))
+    assert ctx.att.moved_keys == moved
+    assert "````\n```\n# a heading\n````" in world.issues[0]["body"]
+
+
+@pytest.mark.parametrize("kept", [None, ["src/cli"], "src/cli"])
+def test_an_unreadable_kept_field_stops(world, kept):
+    stop = world.run(between=_edited_output(world.m, kept=kept))
+    assert isinstance(stop, cli.Stop) and stop.code == "pins-job"
+
+
+# ---- a person's freeze has an issue until its line goes ----------------------------------------
+
+def test_a_persons_freeze_is_reported_until_its_line_is_deleted_and_a_bots_hold_is_not(world):
+    world.policy["source"]["src/cli"]["freeze"] = "waits for the field test"
+    world.policy["extra"]["meshtastic-web"]["freeze"] = "waits for a new browser"
+    world.policy["extra"]["graywolf"].update(freeze="Automatic hold", held_until="9999-01-01")
+    ctx = world.run()
+    assert ctx.att.moved_keys == ["src/good"]
+    assert ctx.open_titles() == ["degraded freeze: extra.meshtastic-web", "degraded freeze: src/cli"]
+    body = world.issues[1]["body"]
+    assert "waits for the field test" in body and "until the line is deleted" in body
+
+
+def test_the_freeze_issue_closes_at_the_first_run_without_the_line(world):
+    world.issues.append({"number": 1, "title": "degraded freeze: src/cli", "body": "",
+                         "labels": ["degraded"], "state": "open"})
+    assert world.run().open_titles() == []

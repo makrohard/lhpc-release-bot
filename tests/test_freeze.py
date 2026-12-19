@@ -80,6 +80,12 @@ def test_a_frozen_extra_with_a_newer_release_is_held_not_moved():
     assert f.status == "frozen" and not f.moves and "0.14.13" in f.detail
 
 
+def test_a_frozen_extra_stays_held_when_upstream_published_nothing():
+    f = examine_extra("graywolf", {"kind": "github-release", "repo": "o/r", "track": "release",
+                                   "freeze": HELD}, "0.14.12", FakeRemote([A], releases=[]))
+    assert f.status == "frozen" and HELD in f.detail and "nothing readable" in f.detail
+
+
 def test_a_frozen_extra_survives_an_unreadable_upstream():
     class Broken(FakeRemote):
         def latest_release(self, repo):

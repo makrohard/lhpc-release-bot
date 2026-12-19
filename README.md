@@ -38,14 +38,23 @@ a source with no rule stops the run rather than being moved by a rule nobody wro
 | `manual` | reported every run, never moved |
 
 A move is only ever forward and only ever on the branch the manifest declares: the candidate
-must be a descendant of the current pin and an ancestor of the tip. A rewritten history, an
-orphaned pin or a tag that left the branch is a fault, and a fault stops the run.
+must be a descendant of the current pin and an ancestor of the tip.
+
+An input that cannot move keeps its pin, and the rest is released: no usable tag or release, a
+candidate off the branch or behind the pin, a release whose checksums cannot be read, an update
+that does not fit its LHPC constraints file, a library lock that does not compile or breaks one
+of the `pins-lock` rules below. Its `degraded source: <key>` issue says why, and the next run
+tries again. What still stops the run: a pin that LHPC's own `pin-validation` would refuse (it is
+no longer on its branch, or the input would be kept although its recorded tag is gone or names
+another commit; a held or `manual` input is not checked for this), an upstream that refuses the
+read instead of being unreachable (no such repository or branch, no permission), and a fault of
+the bot's own tools or policy.
 
 LHPC's own libraries (`[extra.lhpc-libraries]`, kind `lhpc-lock`) move together: the run
 recompiles LHPC's `requirements.txt` with `--upgrade`, each library held at least at its locked
 version and below its next major. A newer major is only named in the run summary, a hand item;
-so is a library the refresh adds or drops: the run stops (`pins-lock`) and a person recompiles
-the lock on `dev` with the bot's own command and releases it.
+so is a library the refresh adds or drops: the committed lock then ships, and a person recompiles
+it on `dev` with the bot's own command and releases it.
 
 **It does not move the daemon, RadioLib or the shared chat source.** Not because they are
 risky, but because the lab SUBSTITUTES them: its manifest overlay retargets those two sources at
@@ -90,8 +99,8 @@ proved.
 
 | stage | what it changes | what stops it |
 |---|---|---|
-| pins | nothing (no release token; a read-only `GITHUB_TOKEN`): reads upstream, refreshes LHPC's lock and, when the run may push and something moved, makes the plan's edit and runs both Python pin checks below on it; its one output goes to the plan | only an unexpected failure (the plan then stops: `pins-job`) |
-| plan | pushes a candidate branch | the `pins` job failed or its output is unreadable (`pins-job`), upstream or LHPC moved between the two jobs (`pins-stale`), or its refreshed lock is not only the libraries already locked, at their committed majors and markers, plain release versions, sha256 hashes (`pins-lock`) — these three in every mode; no access, an unresolved earlier attempt, a policy gap, an upstream fault, nothing moved, a moved component whose new commit requires what its LHPC constraints file does not allow (resolved with pip on Python 3.13 from its declared names only: an option, URL or path line in its pyproject or `requirements.txt` stops; the stop names the requirement and the pin when that pair can be proven, otherwise it carries pip's diagnostics; the bot never edits a constraints file), or LHPC's `requirements.txt` that is not what its pyproject resolves to on Python 3.13 (compared by content: name, version, marker, hashes; the bot rewrites it only through its `lhpc-libraries` input, within each library's major); these two are checked in `pins` and stop here, after the edit, never in `watch-only` |
+| pins | nothing (no release token; a read-only `GITHUB_TOKEN`): reads upstream, refreshes LHPC's lock and, when the run may push and something moved, tries each moved input alone against its constraints file, makes the plan's edit with those that fit and runs both Python pin checks below on it; its one output goes to the plan | only an unexpected failure (the plan then stops: `pins-job`) |
+| plan | pushes a candidate branch | the `pins` job failed or its output is unreadable (`pins-job`), upstream or LHPC moved between the two jobs (`pins-stale`), or the lock it passed on is not only the libraries already locked, at their committed majors and markers, plain release versions, sha256 hashes (`pins-lock`) — these three in every mode; no access, an unresolved earlier attempt, a policy gap, an upstream fault, nothing moved, a constraints check that could not run (a component whose new commit requires what its LHPC constraints file does not allow keeps its pin instead: resolved with pip on Python 3.13 from its declared names only, so an option, URL or path line in its pyproject or `requirements.txt` counts as not fitting; the reason names the requirement and the pin when that pair can be proven, otherwise it carries pip's diagnostics; the bot never edits a constraints file), or LHPC's `requirements.txt` that is not what its pyproject resolves to on Python 3.13 (compared by content: name, version, marker, hashes; the bot rewrites it only through its `lhpc-libraries` input, within each library's major); these two are checked in `pins` and stop here, after the edit, never in `watch-only` |
 | build | publishes the candidate binaries: each moved stack once per target it already has in `index-v3.json` (the Pi's and every PC target), the targets side by side | the Pi's build, its smoke test or its clean-runtime test; a PC target's failure is noted and flagged, never a stop |
 | prove | nothing; it also starts the PC image's gate runs (`install-pc.yml`, and beside the release lane the test lab with `pc_verify`, a run of its own), and a gate job that is not `success` on the candidate marks the PC image withheld in the attempt issue, never a stop | any required job on the candidate that is not `success`, or any release-lane case the candidate requires by name that did not pass — missing and skipped included |
 | release | `main` and its tag, in ONE atomic push; the candidate branch is removed | `main` moved meanwhile, or the tag exists |
@@ -143,17 +152,18 @@ the channel's typed message and offered the source build. Installed boxes are un
   issue opened by hand, an interrupted cleanup), the next report keeps the lowest-numbered one
   and closes the others as its duplicates.
 - **Something keeps not working, without failing:** one issue labelled `degraded` per state — a
-  source skipped as unreachable (`degraded source: <key>`), or a test-lab gate left unproven by an
-  external outage (`degraded gate: <job>`, closed only by a run in which that job succeeded), or
-  a web-client channel the `web` stage could not keep current (`degraded web: <key>`), or a PC
-  target's binary the `build` stage could not publish (`degraded binary: <stack>@<target>`), or a PC
-  image gate job that is not green or could not be judged (`degraded image-gate: <job>`; the
-  Ubuntu install job `doc-run (ubuntu2604)` is reported this way and gates nothing), or a release
-  held at plan by `main`'s version tags (`degraded release: version`, closed by the next full run
-  that moves something and tags clean) — opened at the first run that sees it,
-  commented by every later one, titled `PERSISTENT …` from the third, and closed by the first run
-  that no longer sees it. The issue itself holds, freezes and blocks nothing (a `degraded release`
-  issue reports the plan stage's hold).
+  source that kept its pin because it was unreachable or could not move
+  (`degraded source: <key>`), or a person's freeze (`degraded freeze: <key>`, open until its line
+  is deleted), or a test-lab gate left unproven by an external outage (`degraded gate: <job>`,
+  closed only by a run in which that job succeeded), or a web-client channel the `web` stage could
+  not keep current (`degraded web: <key>`), or a PC target's binary the `build` stage could not
+  publish (`degraded binary: <stack>@<target>`), or a PC image gate job that is not green or could
+  not be judged (`degraded image-gate: <job>`; the Ubuntu install job `doc-run (ubuntu2604)` is
+  reported this way and gates nothing), or a release held at plan by `main`'s version tags
+  (`degraded release: version`, closed by the next full run that moves something and tags clean) —
+  opened at the first run that sees it, commented by every later one, titled `PERSISTENT …` from
+  the third, and closed by the first run that no longer sees it. The issue itself holds, freezes
+  and blocks nothing (a `degraded release` issue reports the plan stage's hold).
 
 ## Freeze a pin
 
@@ -168,9 +178,10 @@ freeze = "Upstream startup regression; hold the tested revision until the fix is
 
 The held value is whatever the controller manifest already pins — it is never copied into policy,
 so there is one source of truth. Every run still reports the input, its hold and what upstream has
-done since, and never counts it as something to move. Delete the line to thaw. A hold you write
-has no expiry: time passing is not evidence that the problem is fixed. Only the holds the bot
-writes itself carry `held_until` (below).
+done since, and never counts it as something to move; a `degraded freeze: <key>` issue stays open
+as a reminder. Delete the line to thaw. A hold you write has no expiry: time passing is not
+evidence that the problem is fixed. Only the holds the bot writes itself carry `held_until`
+(below).
 
 - **Set or lift a hold while the bot is idle.** Policy is read from the revision a run checked
   out, so a change cannot reach an attempt that has already prepared a candidate. Settle any open
@@ -227,11 +238,11 @@ yet, stay open and say why.
 Every hold the bot writes carries `held_until`, the next Monday. It holds until that day begins (UTC);
 from then on the input moves again and the next run proves it. A green release that tried it, because it
 moved or because upstream is at the pin again, deletes the `freeze` and `held_until` lines, and closes
-the incident once no line names it (`finalize`). An input that was not reachable was not tried, so its
-line and the incident stay. A red that names the stack again renews the hold; any other red leaves it
-expired. On a Monday when nothing at all has an update, nothing is tried: an expired hold and its
-incident then stay until a later release has tried the input. To lift a hold sooner, delete both lines,
-as with any other hold.
+the incident once no line names it (`finalize`). An input that could not move was not tried, so its line
+and the incident stay. A red that names the stack again renews the hold; any other red leaves it expired.
+On a Monday when nothing at all has an update, nothing is tried: an expired hold and its incident then
+stay until a later release has tried the input. To lift a hold sooner, delete both lines, as with any
+other hold.
 
 When you thaw by hand, close the incident too: the next hold of the same stack would otherwise be
 written into it.

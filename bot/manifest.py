@@ -160,6 +160,10 @@ def graywolf_checksums(script_text: str) -> dict:
     return out
 
 
+class BadChecksums(ValueError):
+    """A release's checksums cannot be used: incomplete, malformed, or not the ones recorded."""
+
+
 def add_graywolf_checksums(script_text: str, version: str, sums: dict) -> str:
     """Add one version's rows to the fetch script's table, keeping every existing row.
 
@@ -169,13 +173,13 @@ def add_graywolf_checksums(script_text: str, version: str, sums: dict) -> str:
     have = graywolf_checksums(script_text)
     missing = [a for a in ("arm64", "armhf", "amd64") if a not in sums]
     if missing:
-        raise ValueError(f"graywolf {version}: no checksum for {', '.join(missing)}")
+        raise BadChecksums(f"graywolf {version}: no checksum for {', '.join(missing)}")
     for arch, sha in sums.items():
         if not re.fullmatch(r"[0-9a-f]{64}", sha):
-            raise ValueError(f"graywolf {version}/{arch}: not a sha256: {sha!r}")
+            raise BadChecksums(f"graywolf {version}/{arch}: not a sha256: {sha!r}")
         key = f"{version}/{arch}"
         if key in have and have[key] != sha:
-            raise ValueError(f"graywolf {key} is already recorded with a different digest")
+            raise BadChecksums(f"graywolf {key} is already recorded with a different digest")
     lines, out, inserted = script_text.splitlines(keepends=True), [], False
     for line in lines:
         if not inserted and CHECKSUM_ROW.match(line):

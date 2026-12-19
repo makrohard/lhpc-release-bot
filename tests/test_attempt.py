@@ -311,8 +311,9 @@ def test_an_unreachable_source_beside_a_move_is_reported_and_the_plan_goes_on(tm
     monkeypatch.setattr(cli, "_edit", lambda *a, **k: (_ for _ in ()).throw(_Reached))
     with pytest.raises(_Reached):
         cli.stage_plan(ctx)
-    assert any("Not reachable this run" in s and "`src/a`" in s for s in ctx.summaries)
+    assert any("Not moved this run" in s and "`src/a`" in s for s in ctx.summaries)
     assert ctx.degraded == [("source", ["src/a"], ["src/a", "src/b"]),
+                            ("freeze", [], ["src/a", "src/b"]),
                             ("release", [], ["version"])]     # tags clean: the hold is examined
 
 

@@ -56,8 +56,13 @@ class CheckFailed(RuntimeError):
         self.observed, self.next_action, self.detail = observed, next_action, detail
 
 
+class InputFailed(CheckFailed):
+    """The INPUT was judged and does not work: its pin is kept and the rest goes on. Raised only
+    where that judgement is made. Every other CheckFailed stops the run."""
+
+
 CALL_BOUND = 300         # s, one git or pip call (measured: venv 1.6 s, pip-tools install 1.6 s, compile 2.8 s)
-BOUND = 10 * 60          # s, both checks of one run together; the plan job's 35 min ceiling holds it
+BOUND = 10 * 60          # s, all checks of one run together; the `pins` job has 20 min
 
 
 def run(argv, cwd=None, timeout=CALL_BOUND) -> subprocess.CompletedProcess:
@@ -74,8 +79,14 @@ def run(argv, cwd=None, timeout=CALL_BOUND) -> subprocess.CompletedProcess:
                                                           f"could not be started ({exc})")
 
 
+def _judged(code: int) -> bool:
+    """A failed call that ran to its end says something about the input; one cut off (124) or never
+    started (127) says nothing."""
+    return code not in (124, 127)
+
+
 class Clock:
-    """One bound for both checks of a run: a call gets at most CALL_BOUND, never more than is
+    """One bound for all checks of a run: a call gets at most CALL_BOUND, never more than is
     left; with nothing left it is not started (124)."""
 
     def __init__(self, seconds: float = BOUND):
@@ -251,9 +262,11 @@ def refresh_lock(lhpc: Path, out: Path, runner=None, python=PYTHON, clock=None,
                            extra=("--upgrade", "-c", str(out / "caps.txt"))):
         r = clock.call(runner, argv, cwd=str(out))
         if r.returncode != 0:
-            raise CheckFailed(f"{LOCK} could not be refreshed",
-                              "Hold `[extra.lhpc-libraries]` in policy.toml until it compiles.",
-                              fenced(r.stderr, LOCK_DIFF_MAX))
+            # The venv and the pip-tools install are our own tools; the compile judges the libraries.
+            failed = InputFailed if "compile" in argv and _judged(r.returncode) else CheckFailed
+            raise failed(f"{LOCK} could not be refreshed",
+                         "Hold `[extra.lhpc-libraries]` in policy.toml until it compiles.",
+                         fenced(r.stderr, LOCK_DIFF_MAX))
     return old, lock_entries(_read(out / LOCK, "the refreshed lock"))
 
 
@@ -299,11 +312,12 @@ def _digest(entries) -> str:
 
 
 def lock_finding(name: str, rule: dict, lhpc: Path, new: list, remote, fault: str = "",
-                 ref: str = "main"):
+                 refused: str = "", ref: str = "main"):
     """One `up.Finding` for LHPC's libraries, from the committed lock, the refreshed entries
-    `new` (or the refresh's `fault`) and this job's own policy rule. `detail` names the moves
-    only (it becomes the release bullet); `notes` carries what only the run summary shows. Track
-    `manual` reports the moves and never moves, as every other input."""
+    `new` (or the refresh's `fault`, or why its lock is `refused`: the committed one then ships)
+    and this job's own policy rule. `detail` names the moves only (it becomes the release bullet);
+    `notes` carries what only the run summary shows. Track `manual` reports the moves and never
+    moves, as every other input."""
     base = {"key": f"extra.{name}", "track": rule.get("track", "manual")}
     frozen = up.freeze_of(rule, base["key"])[0]
     try:
@@ -314,6 +328,9 @@ def lock_finding(name: str, rule: dict, lhpc: Path, new: list, remote, fault: st
         return up.Finding(status="frozen", detail=f"held: {frozen}", current=_digest(old), **base)
     if fault:
         return up.Finding(status="fault", detail=fault, **base)
+    if refused:
+        return up.Finding(status="skipped", detail=f"the committed {LOCK} is kept:\n{refused}",
+                          current=_digest(old), **base)
     moved = "manual" if base["track"] == "manual" else "move"
     return up.Finding(status=moved if new != old else "at-pin", current=_digest(old),
                       candidate=_digest(new), detail=lock_changes(old, new),
@@ -336,7 +353,7 @@ def checked_lock(lhpc: Path, text: str, ref: str = "main") -> list:
     new = _by_name(entries)
 
     def refuse(rule: str, what: str):
-        raise CheckFailed(f"the refreshed {LOCK} from the `pins` job is refused: {rule}", REMEDY,
+        raise InputFailed(f"the refreshed {LOCK} from the `pins` job is refused: {rule}", REMEDY,
                           fenced(what, LOCK_DIFF_MAX))
 
     for e in entries:
@@ -442,13 +459,13 @@ def governed(manifest_text: str) -> list:
     return out
 
 
-def _read(path: Path, what: str) -> str:
-    """A fetched or shipped text file; unreadable or not text is the check's own failure."""
+def _read(path: Path, what: str, failed=CheckFailed) -> str:
+    """A fetched or shipped text file; unreadable or not text is `failed`."""
     try:
         return path.read_text()
     except (OSError, UnicodeDecodeError) as exc:
-        raise CheckFailed(f"{what}: {path.name} cannot be read ({exc})",
-                          "Hold the pin until it reads again. Nothing was pushed.") from None
+        raise failed(f"{what}: {path.name} cannot be read ({exc})",
+                     "Hold the pin until it reads again. Nothing was pushed.") from None
 
 
 def declared(base: Path, names: tuple, what: str = "the checkout") -> list:
@@ -456,36 +473,36 @@ def declared(base: Path, names: tuple, what: str = "the checkout") -> list:
     `requirements.txt`), each as `written()` writes it. A direct-URL requirement (`name @ git+…`)
     is dropped: such a source has its own pin. For a named-list step, only those names (a bare
     name where none is declared).
-    Every way the metadata cannot be read is a CheckFailed naming `what` and the file."""
+    Every way the metadata cannot be read is an InputFailed naming `what` and the file."""
     reqs = None
     pp = base / "pyproject.toml"
     hold = "Hold the pin until its metadata reads again. Nothing was pushed."
     if pp.is_file():
         try:
-            project = tomllib.loads(_read(pp, what)).get("project", {})
+            project = tomllib.loads(_read(pp, what, InputFailed)).get("project", {})
         except tomllib.TOMLDecodeError as exc:
-            raise CheckFailed(f"{what}: pyproject.toml is not valid TOML ({exc})", hold) from None
+            raise InputFailed(f"{what}: pyproject.toml is not valid TOML ({exc})", hold) from None
         reqs = project.get("dependencies") if isinstance(project, dict) else None
         if reqs is not None and not (isinstance(reqs, list)
                                      and all(isinstance(r, str) for r in reqs)):
-            raise CheckFailed(f"{what}: pyproject.toml's `[project] dependencies` is not a list "
+            raise InputFailed(f"{what}: pyproject.toml's `[project] dependencies` is not a list "
                               "of strings", hold)
     source = "pyproject.toml"
     if reqs is None and (base / "requirements.txt").is_file():
         source = "requirements.txt"
         reqs = [ln.split("#", 1)[0].strip()
-                for ln in _read(base / "requirements.txt", what).splitlines()]
+                for ln in _read(base / "requirements.txt", what, InputFailed).splitlines()]
         reqs = [r for r in reqs if r]
     by_hand = "Hold the pin, or do the bump by hand. Nothing was pushed."
     if reqs is None:
-        raise CheckFailed(f"{what} declares no dependencies statically (no `[project] "
+        raise InputFailed(f"{what} declares no dependencies statically (no `[project] "
                           "dependencies`, no requirements.txt)", by_hand)
     # Every option line stops, in either file, with no allowlist: pip splits a line with shlex,
     # takes a prefix of a long option and an attached value (`--pre "-r" f`, `--requiremen=f`,
     # `-rf` all include f), so no reading here can match pip's. A bump needing one is by hand.
     opts = [r for r in reqs if r.strip().startswith("-")]
     if opts:
-        raise CheckFailed(f"{what}: {source} has an option line this check does not read "
+        raise InputFailed(f"{what}: {source} has an option line this check does not read "
                           f"({opts[0]})", by_hand)
     # Any other line that is not a package name with versions stops too (a URL, a path, an
     # archive): it names no package this check can pin, and pip would fetch and build whatever it
@@ -496,7 +513,7 @@ def declared(base: Path, names: tuple, what: str = "the checkout") -> list:
         if NAMED_URL.match(r.split(";", 1)[0].strip()):              # PEP 508 `name @ url`
             continue
         if not (w := written(r)):
-            raise CheckFailed(f"{what}: {source} has a URL or path requirement this check does "
+            raise InputFailed(f"{what}: {source} has a URL or path requirement this check does "
                               f"not read ({r})", by_hand)
         parsed.append(w)
     if not names:
@@ -615,10 +632,12 @@ def check_constraints(lhpc: Path, manifest_text: str, moved, runner=run, python=
                          ["git", "-C", str(co), "checkout", "-q", "FETCH_HEAD"]):
                 r = clock.call(runner, argv)
                 if r.returncode != 0:
-                    raise CheckFailed(f"`{g.checkout}` {f.candidate[:9]} could not be fetched to "
-                                      "check it against its constraints",
-                                      "Re-run; if it persists, hold the pin.",
-                                      fenced(r.stderr, CONFLICT_MAX))
+                    failed = (CheckFailed if argv[1] == "init" or not _judged(r.returncode)
+                              else InputFailed)
+                    raise failed(f"`{g.checkout}` {f.candidate[:9]} could not be fetched to "
+                                 "check it against its constraints",
+                                 "Re-run; if it persists, hold the pin.",
+                                 fenced(r.stderr, CONFLICT_MAX))
             reqs = declared(co / g.subdir if g.subdir else co, g.names,
                             f"`{g.checkout}` {f.candidate[:9]}")
             venv = tmp / "venv"
@@ -639,11 +658,13 @@ def check_constraints(lhpc: Path, manifest_text: str, moved, runner=run, python=
             continue
         remedy = (f"On `dev`, regenerate `{g.constraints}` for the new commit (its header "
                   f"procedure) and release it, or hold `{g.checkout}`. Nothing was pushed.")
+        # `code` is the first call's: the second only looks for the cause and decides nothing.
         if cause:
             req, through, pin = cause
-            raise CheckFailed(f"{g.component} {f.candidate[:9]} needs {req}"
+            raise InputFailed(f"{g.component} {f.candidate[:9]} needs {req}"
                               f"{f' (through {through})' if through else ''} but "
                               f"{g.constraints} pins {pin}", remedy, fenced(err, CONFLICT_MAX))
-        raise CheckFailed(f"`{g.checkout}` {f.candidate[:9]} could not be resolved against "
-                          f"{g.constraints}", remedy, fenced(err, CONFLICT_MAX))
+        failed = InputFailed if _judged(code) else CheckFailed
+        raise failed(f"`{g.checkout}` {f.candidate[:9]} could not be resolved against "
+                     f"{g.constraints}", remedy, fenced(err, CONFLICT_MAX))
     return "Constraints check:\n" + "\n".join(f"- {ln}" for ln in lines)

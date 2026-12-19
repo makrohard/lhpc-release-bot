@@ -135,7 +135,7 @@ def test_requirements_txt_when_there_is_no_project_table_and_a_named_list_restri
 ], ids=["toml", "not-a-list", "pyproject-bytes", "requirements-bytes"])
 def test_unreadable_metadata_is_the_checks_own_failure(tmp_path, bad):
     (tmp_path / bad[0]).write_bytes(bad[1])
-    with pytest.raises(pc.CheckFailed, match="`src/x` cccc"):
+    with pytest.raises(pc.InputFailed, match="`src/x` cccc"):
         pc.declared(tmp_path, (), "`src/x` cccc")
 
 
@@ -154,7 +154,7 @@ def test_an_unread_option_line_is_the_checks_own_failure_not_dropped(tmp_path, l
     # index options too
     (tmp_path / "requirements.txt").write_text(f"aiohttp>=3.13.3\n{line}\n")
     (tmp_path / "floor.txt").write_text("fixture-core>=2.0\n")
-    with pytest.raises(pc.CheckFailed, match=r"has an option line this check does not read \("
+    with pytest.raises(pc.InputFailed, match=r"has an option line this check does not read \("
                                              + re.escape(line) + r"\)"):
         pc.declared(tmp_path, ())
 
@@ -192,7 +192,7 @@ def test_an_option_url_or_path_requirement_stops_in_either_source(tmp_path, sour
             f'[project]\nname = "x"\ndependencies = ["aiohttp>=3.13.3", "{line}"]\n')
     else:
         (tmp_path / source).write_text(f"aiohttp>=3.13.3\n{line}\n")
-    with pytest.raises(pc.CheckFailed) as got:
+    with pytest.raises(pc.InputFailed) as got:
         pc.declared(tmp_path, ())
     assert source in got.value.observed and stops in got.value.observed
     assert f"({line})" in got.value.observed and "by hand" in got.value.next_action
@@ -317,7 +317,7 @@ def test_a_conflict_is_named_only_when_the_requirement_excludes_the_pin(req, pin
 
 def test_a_checkout_that_declares_nothing_statically_fails_closed(tmp_path):
     (tmp_path / "setup.py").write_text("setup(install_requires=['x'])\n")
-    with pytest.raises(pc.CheckFailed, match="declares no dependencies"):
+    with pytest.raises(pc.InputFailed, match="declares no dependencies"):
         pc.declared(tmp_path, ())
 
 
@@ -401,7 +401,7 @@ def test_a_raised_floor_stops_naming_the_requirement_and_the_pin(tmp_path, pin, 
         _wheel(box.wheels, "fixture-core", v)
     lhpc = _lhpc(tmp_path, pin)
     if stops:
-        with pytest.raises(pc.CheckFailed) as exc:
+        with pytest.raises(pc.InputFailed) as exc:
             pc.check_constraints(lhpc, MANIFEST, _moved("src/cli"), runner=box)
         assert exc.value.observed == (f"cli {SHA[:9]} needs fixture-core>=2.0 but "
                                       "cli-constraints.txt pins fixture-core==1.9")
@@ -420,7 +420,7 @@ def test_pip_runs_in_an_empty_directory_on_the_check_and_on_the_cause_re_run(tmp
     box = _Box(tmp_path, _checkout(tmp_path))
     for v in ("1.9", "2.0"):
         _wheel(box.wheels, "fixture-core", v)
-    with pytest.raises(pc.CheckFailed):
+    with pytest.raises(pc.InputFailed):
         pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, _moved("src/cli"), runner=box)
     assert box.pip_in_empty_dir == [True, True]
 
@@ -436,7 +436,7 @@ def test_a_transitive_conflict_names_the_real_requirement_and_its_pin(tmp_path):
     for v in ("1.9", "2.0"):
         _wheel(box.wheels, "fixture-core", v)
     _wheel(box.wheels, "fixture-mid", "1.0", ["fixture-core>=2.0"])
-    with pytest.raises(pc.CheckFailed) as exc:
+    with pytest.raises(pc.InputFailed) as exc:
         pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, _moved("src/cli"), runner=box)
     assert exc.value.observed == (f"cli {SHA[:9]} needs fixture-core>=2.0 (through fixture-mid "
                                   "1.0) but cli-constraints.txt pins fixture-core==1.9")
@@ -455,7 +455,7 @@ def test_a_compatible_requirement_listed_first_is_not_named_as_the_conflict(tmp_
     for v in ("1.9", "2.0"):
         _wheel(box.wheels, "fixture-core", v)
     _wheel(box.wheels, "fixture-mid", "1.0", ["fixture-core>=2.0"])
-    with pytest.raises(pc.CheckFailed) as exc:
+    with pytest.raises(pc.InputFailed) as exc:
         pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, _moved("src/cli"), runner=box)
     assert "The user requested fixture-core>=1.0" in exc.value.detail
     assert exc.value.observed == (f"cli {SHA[:9]} needs fixture-core>=2.0 (through fixture-mid "
@@ -479,7 +479,7 @@ def test_an_abbreviated_include_with_a_conflicting_floor_stops_before_pip(tmp_pa
     box = _Box(tmp_path, co)
     for v in ("1.9", "2.0"):
         _wheel(box.wheels, "fixture-core", v)
-    with pytest.raises(pc.CheckFailed, match=r"option line this check does not read "
+    with pytest.raises(pc.InputFailed, match=r"option line this check does not read "
                                              r"\(--requiremen=floor.txt\)"):
         pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, _moved("src/cli"), runner=box)
     assert not [c for c in box.calls if "--dry-run" in c]
@@ -519,8 +519,9 @@ def test_a_check_that_cannot_judge_fails_closed(tmp_path, what):
         (co / "pyproject.toml").write_text('[project]\nname = "x"\ndynamic = ["dependencies"]\n')
     box = _Box(tmp_path, co, fetch_ok=what != "fetch",
                version="3.11.9 (main)" if what == "interpreter" else "3.13.5 (main)")
-    with pytest.raises(pc.CheckFailed):
+    with pytest.raises(pc.CheckFailed) as got:
         pc.check_constraints(_lhpc(tmp_path, "2.0"), MANIFEST, _moved("src/cli"), runner=box)
+    assert isinstance(got.value, pc.InputFailed) == (what != "interpreter")
     assert not [c for c in box.calls if "--dry-run" in c]
 
 
@@ -615,8 +616,11 @@ def _plan_ctx(tmp: Path, monkeypatch):
     moved = up.Finding(key="src/cli", track="branch", status="move", current="a" * 40,
                        candidate=SHA, remote="https://example.invalid/cli.git")
     monkeypatch.setattr(cli, "_findings",
-                        lambda ctx, text, policy, dev="", lhpc=None, lock_of=None: ([moved], {}))
+                        lambda ctx, text, policy, dev="", lhpc=None, lock_of=None: (
+                            [moved], SimpleNamespace(is_ancestor=lambda *a: True, tags=lambda *a: [],
+                                                     branch_tip=lambda *a: SHA)))
     monkeypatch.setattr(pc, "check_lock", lambda lhpc_, **kw: "requirements.txt is current.")
+    monkeypatch.setattr(pc, "check_constraints", lambda *a, **kw: "Constraints check: fits.")
     return lhpc, _PlanCtx(lhpc)
 
 
@@ -700,22 +704,22 @@ def test_a_hung_resolve_stops_the_check(tmp_path):
 
 
 
-def test_malformed_fetched_metadata_stops_prepare_not_the_catch_all(tmp_path, monkeypatch):
-    # Every failure of a check is its own Stop at `prepare`, never main()'s "attempt left open".
+def test_malformed_fetched_metadata_keeps_that_pin(tmp_path, monkeypatch):
+    # the only move: without it the run is one with nothing to release
     from bot import cli
     co = _checkout(tmp_path)
     (co / "pyproject.toml").write_text('[project\ndependencies = ["fixture-core>=2.0"]\n')
     box = _Box(tmp_path, co)
     real = pc.check_constraints
+    lhpc, ctx = _plan_ctx(tmp_path / "plan", monkeypatch)
     monkeypatch.setattr(pc, "check_constraints",
                         lambda lhpc_, text, moved_, **kw: real(lhpc_, text, moved_, runner=box))
-    lhpc, ctx = _plan_ctx(tmp_path / "plan", monkeypatch)
     (lhpc / "lhpc" / "data" / "cli-constraints.txt").write_text("fixture-core==2.0\n")
     run_pins_job(ctx, monkeypatch, lhpc)
-    with pytest.raises(cli.Stop) as stop:
-        cli.stage_plan(ctx)
-    assert stop.value.stage == "prepare" and "pyproject.toml is not valid TOML" in stop.value.observed
-    assert ctx.saved == []
+    assert cli.stage_plan(ctx) == 0 and ctx.saved == []
+    [issue] = ctx.open_issues("", "degraded")
+    assert issue["title"] == "degraded source: src/cli"
+    assert "pyproject.toml is not valid TOML" in issue["body"]
 
 # ---- A: requirements.txt compared by content -------------------------------------------------
 
@@ -821,8 +825,9 @@ def test_a_lock_that_is_not_text_is_the_checks_own_failure(tmp_path):
     lhpc = _with_lock(tmp_path, "")
     (lhpc / "requirements.txt").write_bytes(b"\xff\xfe")
     box = _Compile(COMPILED)
-    with pytest.raises(pc.CheckFailed, match="requirements.txt cannot be read"):
+    with pytest.raises(pc.CheckFailed, match="requirements.txt cannot be read") as got:
         pc.check_lock(lhpc, runner=box)
+    assert not isinstance(got.value, pc.InputFailed)            # LHPC's own file, not an input
     assert not [c for c in box.calls if "compile" in c]
 
 

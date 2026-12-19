@@ -78,7 +78,7 @@ jobs:
       && ((inputs.mode || 'full') == 'full' || inputs.mode == 'watch-only'
       || inputs.mode == 'dry-run') }}
     runs-on: ubuntu-latest
-    # Both checks are bounded at 10 min together (bot/pins_check.py BOUND), the refresh and the
+    # All checks are bounded at 10 min together (bot/pins_check.py BOUND), the refresh and the
     # upstream reads take about a minute.
     timeout-minutes: 20
     permissions:

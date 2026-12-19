@@ -31,9 +31,6 @@ class FakeRemote:
     def commit_of_tag(self, remote, branch, tag):
         return self.tag_map[tag]
 
-    def has_commit(self, remote, branch, sha):
-        return sha in self.line or sha in self.side
-
     def is_ancestor(self, remote, branch, a, b):
         if b in self.side:                      # only its fork point precedes a side commit
             return a in self.line and self.line.index(a) <= self.line.index(self.side[b])
@@ -87,18 +84,18 @@ def test_a_rewritten_history_is_a_fault_not_a_move():
     assert f.status == "fault" and "not on its branch" in f.detail
 
 
-def test_a_candidate_that_is_not_a_descendant_is_a_fault():
+def test_a_candidate_that_is_not_a_descendant_keeps_the_pin():
     f = examine(src(C), {"track": "tag"}, FakeRemote([A, B, C], tags={"v1.0": A}))
-    assert f.status == "fault" and "descendant" in f.detail
+    assert f.status == "skipped" and "descendant" in f.detail and "pin kept" in f.detail
 
 
-def test_a_tag_on_a_side_branch_is_a_fault_even_though_it_descends_from_the_pin():
+def test_a_tag_on_a_side_branch_is_no_move_even_though_it_descends_from_the_pin():
     """The candidate is a real descendant of the pin, so the first guard passes — but it is not
     on the branch the manifest declares, and installing it would install something the declared
     branch never carried."""
     r = FakeRemote([A, B, C], tags={"v2.0": OFF}, side={OFF: A})
     f = examine(src(A), {"track": "tag"}, r)
-    assert f.status == "fault" and "not on the declared branch" in f.detail
+    assert f.status == "skipped" and "not on the declared branch" in f.detail
 
 
 def test_release_tracking_uses_the_newest_non_prerelease():
@@ -108,9 +105,9 @@ def test_release_tracking_uses_the_newest_non_prerelease():
     assert f.status == "move" and f.candidate == B and f.tag == "v2.7.26"
 
 
-def test_no_release_at_all_is_a_fault_never_a_silent_tip_move():
+def test_no_release_at_all_keeps_the_pin_never_a_silent_tip_move():
     r = FakeRemote([A, B, C], releases=[])
-    assert examine(src(A), {"track": "release"}, r).status == "fault"
+    assert examine(src(A), {"track": "release"}, r).status == "skipped"
 
 
 def test_manual_reports_movement_without_moving():
@@ -157,24 +154,23 @@ def test_an_extra_release_input_moves_when_it_tracks_releases():
     assert f.status == "move" and f.candidate == "0.14.13"
 
 
-def test_an_older_release_than_the_pin_is_a_fault_not_a_downgrade():
+def test_an_older_release_than_the_pin_keeps_the_pin():
     """GitHub lists releases newest-CREATED first, so a hotfix cut on an older line after a
-    newer major is the first non-draft entry. A git source gets a hard fault for the same shape
-    (the candidate must descend from the pin); a release source gets a fault too instead of a
-    downgrade written into the manifest as an ordinary move."""
+    newer major is the first non-draft entry. The pin is kept, as for a git candidate that does not
+    descend from it: never a downgrade written into the manifest as an ordinary move."""
     f = examine_extra("graywolf", {"kind": "github-release", "repo": "o/r",
                                    "track": "release"}, "0.15.0",
                       FakeRemote([A], releases=[{"tag": "v0.14.13"}]))
-    assert f.status == "fault" and not f.moves
+    assert f.status == "skipped" and not f.moves
     assert "behind the pinned 0.15.0" in f.detail
 
 
-def test_a_version_that_cannot_be_ordered_is_a_fault():
+def test_a_version_that_cannot_be_ordered_keeps_the_pin():
     """A pin the bot cannot compare is a pin it must not move on its own."""
     f = examine_extra("graywolf", {"kind": "github-release", "repo": "o/r",
                                    "track": "release"}, "0.14.12",
                       FakeRemote([A], releases=[{"tag": "nightly"}]))
-    assert f.status == "fault" and "not a dotted numeric version" in f.detail
+    assert f.status == "skipped" and "not a dotted numeric version" in f.detail
 
 
 def test_a_newer_release_is_still_an_ordinary_move():

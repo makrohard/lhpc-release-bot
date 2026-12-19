@@ -62,7 +62,7 @@ def summary(findings, decision: str, extra: str = "") -> str:
         head += ["Held on purpose, and not moved by this run:", ""]
         head += [f"- `{f.key}` — {f.detail or 'held'}" for f in frozen] + [""]
     if skipped:
-        head += ["Not reachable this run; the pin stays and the next run looks again:", ""]
+        head += ["Not moved this run; the pin stays and the next run looks again:", ""]
         head += [f"- `{f.key}` — {f.detail}" for f in skipped] + [""]
     if extra:
         head += [extra, ""]
