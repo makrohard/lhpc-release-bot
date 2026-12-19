@@ -24,11 +24,10 @@ HELD = "Upstream startup regression; hold the tested revision."
     ({"track": "tip", "freeze": ""}, "nonblank reason"),
     ({"track": "tip", "freeze": "   "}, "nonblank reason"),
     ({"track": "manual", "freeze": HELD}, "never moved anyway"),
-    ({"kind": "owned-by-pin", "owner": "src/o", "freeze": HELD}, "freeze its owner"),
 ])
 def test_a_hold_that_would_hold_nothing_is_refused(rule, problem):
-    """`freeze = true` tells a maintainer nothing months later, and a hold on a manual or a
-    derived input reads as though it were doing something while it is not."""
+    """`freeze = true` tells a maintainer nothing months later, and a hold on a manual
+    input reads as though it were doing something while it is not."""
     assert problem in freeze_of(rule, "src/x")[1]
 
 

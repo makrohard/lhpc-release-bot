@@ -100,7 +100,7 @@ why = "the manifest pins a release version (v2.4.0 = the newest GitHub release, 
 # It holds that input at whatever the manifest pins today while everything else keeps moving. The
 # value is the REASON and must be a nonblank string — a bare flag says nothing a maintainer could
 # act on months later. Delete the line to thaw; there is no expiry, because elapsed time is not
-# evidence that an upstream problem is fixed. A hold on a `manual` or an `owned-by-pin` entry is
+# evidence that an upstream problem is fixed. A hold on a `manual` entry is
 # refused: it would read as though it were doing something while it held nothing.
 
 [extra.graywolf]
@@ -141,12 +141,55 @@ track = "release"
 with = "src/sideband"
 why = "the Sideband app from PyPI; it and the Sideband checkout move only as a pair, to the same version"
 
-[extra.qemu-esp]
-kind = "owned-by-pin"
-owner = "src/meshcom-qemu-raspi"
-why = "the Espressif QEMU tag lives in that pinned repository's own scripts, so its pin moves with it"
-
 [extra.lhpc-libraries]
 kind = "lhpc-lock"
 track = "release"
 why = "LHPC's requirements.txt: each library moves to its newest version inside pyproject's range and its locked major; a newer major is only reported (a hand item)"
+
+# Pins of our own builders. A person moves them; the run only says when a newer version exists.
+# `pin` finds ours in `file`, `newest` the candidates on `page`; `repo` in place of a page = its newest
+# GitHub release.
+
+[extra.node]
+kind = "page"
+track = "manual"
+file = "https://raw.githubusercontent.com/makrohard/lhpc-binaries/main/builders/meshtastic-web.sh"
+pin = '^NODE_VERSION=v([\d.]+)$'
+page = "https://nodejs.org/dist/index.json"
+newest = '"version":"v(24\.[\d.]+)"'
+why = "builds the Meshtastic web client; moves by hand with its sha256 (24.x only)"
+
+[extra.jdk]
+kind = "page"
+track = "manual"
+file = "https://raw.githubusercontent.com/makrohard/lhpc-binaries/main/builders/meshtastic-web.sh"
+pin = '^JDK_VERSION=([\d.]+\+\d+)$'
+page = "https://api.adoptium.net/v3/info/release_names?release_type=ga&version=%5B21,22%29&page_size=20&sort_order=DESC"
+newest = '"jdk-(21[\d.]*\+\d+)"'
+why = "builds the Meshtastic web client; moves by hand with its sha256 (21.x only)"
+
+[extra.build-container]
+kind = "page"
+track = "manual"
+file = "https://raw.githubusercontent.com/makrohard/lhpc-binaries/main/.github/workflows/build.yml"
+pin = "^  CONTAINER_IMAGE: .*'debian@(sha256:[0-9a-f]{64})'"
+page = "https://hub.docker.com/v2/repositories/library/debian/tags/trixie"
+newest = '"content_type":"image","digest":"(sha256:[0-9a-f]{64})"'
+why = "Debian trixie, in which the Debian binaries are built; moves by hand"
+
+[extra.pc-image-base]
+kind = "page"
+track = "manual"
+file = "https://raw.githubusercontent.com/makrohard/loraham-images/main/config/pc-headless.env"
+pin = '^BASE_URL=.*/trixie/(\d{8}-\d+)/'
+page = "https://cloud.debian.org/images/cloud/trixie/"
+newest = 'href="(\d{8}-\d+)/"'
+why = "the Debian cloud image of the PC image; moves by hand with its sha512, here and in LHPC's install-pc.yml"
+
+[extra.qemu-esp]
+kind = "page"
+track = "manual"
+file = "https://raw.githubusercontent.com/makrohard/meshcom-qemu-raspi/main/scripts/build-qemu.sh"
+pin = '^QEMU_TAG="([^"]+)"'
+repo = "espressif/qemu"
+why = "Espressif's QEMU for MeshCom; moves by hand, because our patch is checked again each time"

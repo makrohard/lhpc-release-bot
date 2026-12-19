@@ -59,7 +59,7 @@ POLICY = {"source": {"src/openhop-core": {"track": "tip"},
                      "src/LoRaHAM_Daemon": {"track": "manual"},
                      "src/shared": {"track": "tip"}},
           "extra": {"meshtastic-web": {"kind": "github-release", "track": "release"},
-                    "qemu-esp": {"kind": "owned-by-pin", "owner": "src/x"}}}
+                    "qemu-esp": {"kind": "page", "track": "manual"}}}
 
 
 # ------------------------------------------------------------------ who the evidence blames
@@ -132,7 +132,7 @@ def test_every_tracked_extra_in_the_real_policy_has_an_owner():
     live = tomllib.loads(
         (pathlib.Path(__file__).resolve().parents[1] / "policy.toml").read_text())
     for name, rule in (live.get("extra") or {}).items():
-        if rule.get("track", "manual") == "manual" or rule.get("kind") == "owned-by-pin":
+        if rule.get("track", "manual") == "manual":
             continue
         assert name in af._EXTRA_STACK, f"extra.{name} is tracked but no stack owns it"
 
@@ -156,7 +156,7 @@ def test_an_input_of_two_stacks_is_held_with_either():
         assert held == {stack: {"extra.platformio": f"holds {stack}; shared with {other}"}}
 
 
-def test_an_owned_input_is_not_held_on_its_own():
+def test_a_manual_extra_is_not_held():
     keys = af.stack_inputs(MANIFEST, ["meshtastic"], POLICY)
     assert "extra.qemu-esp" not in keys
 

@@ -65,6 +65,11 @@ install line, announcement and recorded value of the manifest.
 - `rebuilds` names the stacks whose binaries a move republishes when LHPC records no such version:
   `platformio` builds the Meshtastic and the MeshCom binary.
 
+Five pins of our own builders are only reported (`kind = "page"`): Node, the JDK, the Debian build
+container, the PC image's base and Espressif's QEMU. The run summary shows our version and, when
+upstream has a newer one, that one. A page that cannot be read is shown as "not read this time" and
+stops nothing.
+
 **It does not move the daemon, RadioLib or the shared chat source.** Not because they are
 risky, but because the lab SUBSTITUTES them: its manifest overlay retargets those two sources at
 local fakes, so a moved pin would not be exercised by one instruction. Those pins move by hand,
@@ -198,8 +203,7 @@ evidence that the problem is fixed. Only the holds the bot writes itself carry `
 - **To hold a DIFFERENT revision than the one pinned** — including going back to an older tested
   one — freeze first, then move the pin by the ordinary manual patch: pin, rebuild affected
   binaries, run the lane, release, image. A freeze by itself releases nothing.
-- **A hold on a `manual` or an `owned-by-pin` entry is refused.** Neither would hold anything; the
-  refusal names the owner to freeze instead.
+- **A hold on a `manual` entry is refused.** It would hold nothing.
 - A run in which only frozen inputs moved upstream releases nothing at all.
 
 ### When the bot freezes one itself

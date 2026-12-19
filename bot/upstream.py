@@ -5,6 +5,7 @@ Pure decisions live in this module and are unit-tested; the git and HTTP calls s
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import subprocess
@@ -126,7 +127,7 @@ class Remote:
                 raise RuntimeError(f"cannot read releases of {repo}: rate limit "
                                    f"(HTTP {exc.code})") from None
             raise RuntimeError(f"cannot read releases of {repo}: {exc}") from None
-        except (urllib.error.URLError, ValueError, OSError) as exc:
+        except (urllib.error.URLError, ValueError, OSError, http.client.HTTPException) as exc:
             raise RuntimeError(f"cannot read releases of {repo}: {exc}") from None
         for rel in data:
             if not rel.get("draft") and not rel.get("prerelease"):
@@ -134,12 +135,22 @@ class Remote:
         return {}
 
     @staticmethod
+    def page(url: str) -> str:
+        req = urllib.request.Request(url, headers={"User-Agent": "release-bot"})   # one refuses urllib's
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:      # noqa: S310 (policy's https URL)
+                return r.read().decode()
+        except (urllib.error.URLError, ValueError, OSError, http.client.HTTPException) as exc:
+            raise RuntimeError(f"cannot read {url}: {exc}") from None
+
+    @staticmethod
     def latest_pypi(package: str) -> str:
         url = f"https://pypi.org/pypi/{package}/json"
         try:
             with urllib.request.urlopen(url, timeout=30) as r:      # noqa: S310 (fixed host)
                 return json.load(r)["info"]["version"]
-        except (urllib.error.URLError, ValueError, KeyError, OSError) as exc:
+        except (urllib.error.URLError, ValueError, KeyError, OSError,
+                http.client.HTTPException) as exc:
             raise RuntimeError(f"cannot read PyPI {package}: {exc}") from None
 
 
@@ -193,10 +204,8 @@ def freeze_of(rule: dict, key: str) -> tuple:
     """`(reason, problem)` for one policy entry. A nonblank reason is a hold; a problem is fatal.
 
     A freeze is a REASON, never a flag. `freeze = true` tells a maintainer nothing months later
-    about what is being waited for, so only a nonblank string is accepted. Refusing the two
-    entries where a hold would be a lie matters as much: a manual input is never moved anyway,
-    and a derived input moves with its owner, so a hold written here would hold nothing while
-    reading as though it did.
+    about what is being waited for, so only a nonblank string is accepted. Refusing the
+    entry where a hold would be a lie matters as much: a manual input is never moved anyway.
     """
     until = rule.get("held_until")
     if until is not None and "freeze" not in rule:
@@ -210,10 +219,6 @@ def freeze_of(rule: dict, key: str) -> tuple:
         return "", f"{key}: freeze must be a nonblank reason string, got {value!r}"
     if rule.get("track") == "manual":
         return "", f"{key}: freeze on a manual input, which is never moved anyway"
-    if rule.get("kind") == "owned-by-pin":
-        owner = rule.get("owner", "?")
-        return "", (f"{key}: freeze its owner {owner} instead — this input moves with that pin, "
-                    f"so a hold here would not hold anything")
     if until is not None and today() >= until:
         # A hold the BOT wrote expires: the pin moves again, and a green release thaws it. A
         # person's freeze has no `held_until` and never expires.
@@ -355,7 +360,7 @@ UNREACHABLE = re.compile(
     r"Could not resolve host|Temporary failure in name resolution|Name or service not known|"
     r"Failed to connect|Connection (timed out|refused|reset)|timed out|"
     r"The requested URL returned error: 5\d\d|HTTP Error 5\d\d|rate limit|"
-    r"RPC failed|early EOF", re.IGNORECASE)
+    r"RPC failed|early EOF|IncompleteRead|closed connection without response", re.IGNORECASE)
 
 
 def _unreadable(exc: Exception, base: dict) -> Finding:
@@ -414,13 +419,44 @@ def _is_backwards(current: str, latest: str) -> str:
     return "" if b > a else "numerically older"
 
 
+def _page_key(version: str) -> tuple:
+    """The numbers of a version, those before a `+` first: 21.0.13.1+2 is above 21.0.13+9."""
+    return tuple(tuple(map(int, re.findall(r"\d+", part))) for part in version.partition("+"))
+
+
+def _examine_page(rule: dict, base: dict, remote: Remote) -> Finding:
+    """A pin that only a person moves, compared with what upstream's page offers: the highest version
+    on it, the digest on it, or with `repo` the newest release. A page that cannot be read, or on
+    which the pattern finds nothing, is no reason to stop a run."""
+    try:
+        pinned = re.search(rule["pin"], remote.page(rule["file"]), re.M)
+        if not pinned:
+            raise RuntimeError(f"no pin found in {rule['file']}")
+        now = pinned[1]
+        if "repo" in rule:
+            newest = remote.latest_release(rule["repo"]).get("tag", "")
+        else:
+            newest = max(re.findall(rule["newest"], remote.page(rule["page"])), key=_page_key,
+                         default="")
+        if not newest:
+            raise RuntimeError(f"no version found at {rule.get('repo') or rule['page']}")
+    except RuntimeError as exc:
+        return Finding(status="manual", detail=f"not read this time ({exc})", **base)
+    base["current"] = now
+    ordered = "repo" not in rule and not newest.startswith("sha256:")
+    if newest == now or ordered and _page_key(newest) <= _page_key(now):
+        return Finding(status="at-pin", candidate=now, **base)
+    return Finding(status="manual", candidate=newest,
+                   detail=f"a newer version exists — {rule['why']}", **base)
+
+
 def examine_extra(name: str, rule: dict, current: str, remote: Remote) -> Finding:
-    """A pinned input that is not a git source: a fetched release, a pip version, or one that
-    another pin already owns."""
+    """A pinned input that is not a git source: a fetched release, a pip version, or one a page is
+    only compared with."""
     kind, track = rule.get("kind", ""), rule.get("track", "manual")
     base = {"key": f"extra.{name}", "track": track, "current": current}
-    if kind == "owned-by-pin":
-        return Finding(status="manual", detail=f"moves with {rule.get('owner', '?')}", **base)
+    if kind == "page":
+        return _examine_page(rule, base, remote)
     frozen = freeze_of(rule, f"extra.{name}")[0]
     try:
         if kind == "github-release":

@@ -71,8 +71,7 @@ def stack_inputs(manifest_text: str, stacks, policy: dict) -> dict:
     stack as a unit is conservative and reviewable, and the other stacks are unaffected.
 
     A source shared with another stack is named as such, because holding it holds them too.
-    Manual inputs are never included — they do not move anyway — and an `owned-by-pin` input is
-    held through its owner, which is where a hold on it would have to live.
+    Manual inputs are never included: they do not move anyway.
     """
     from . import manifest as mf
 
@@ -97,7 +96,7 @@ def stack_inputs(manifest_text: str, stacks, policy: dict) -> dict:
                 f"never verifies its pin, so a hold on it would not hold")
         out[src.path] = _holds(consumers - {""}, wanted)
     for name, rule in (policy.get("extra") or {}).items():
-        if rule.get("track", "manual") == "manual" or rule.get("kind") == "owned-by-pin":
+        if rule.get("track", "manual") == "manual":
             continue
         if name not in _EXTRA_STACK:
             # Loud, not silent. Dropping it would leave the retry re-resolving this input while

@@ -6,6 +6,8 @@ tested rather than GitHub.
 """
 from __future__ import annotations
 
+import http.client
+import io
 import pathlib
 
 import pytest
@@ -13,6 +15,7 @@ import pytest
 from bot.manifest import Source
 from bot.upstream import (
     Finding,
+    Remote,
     examine,
     examine_extra,
     load_policy,
@@ -223,9 +226,89 @@ def test_a_newer_release_is_still_an_ordinary_move():
     assert f.status == "move" and f.candidate == "0.15.0"
 
 
-def test_an_input_owned_by_another_pin_is_never_moved_on_its_own():
-    f = examine_extra("qemu-esp", {"kind": "owned-by-pin", "owner": "src/x"}, "", FakeRemote([A]))
-    assert f.status == "manual" and "src/x" in f.detail
+NODE = '{"version":"v27.0.0-alpha.0.4.0"},{"version":"v24.9.0"},{"version":"v24.24.0"},{"version":"v24.21.0"}'
+JDK = '"jdk-21+35", "jdk-21.0.13+9", "jdk-21.0.13.1+2", "jdk-21.0.9+10"'
+OLD, NEW, ONE_ARCH = (f"sha256:{c * 64}" for c in "123")
+HUB = (f'"images":[{{"architecture":"amd64","digest":"{ONE_ARCH}"}}],"media_type":"application/'
+       f'vnd.oci.image.index.v1+json","content_type":"image","digest":"{NEW}"}}')
+BASES = '<a href="20261217-2695/"><a href="20261123-2671/"><a href="daily/"><a href="latest/">'
+CONTAINER = f"  CONTAINER_IMAGE: ${{{{ x && 'ubuntu@{ONE_ARCH}' || 'debian@{{}}' }}}}"
+
+
+@pytest.mark.parametrize("entry, ours, page, now, newest", [
+    ("node", "NODE_VERSION=v24.21.0", NODE, "24.21.0", "24.24.0"),
+    ("node", "NODE_VERSION=v24.24.0", NODE, "24.24.0", ""),
+    ("node", "NODE_VERSION=v24.25.0", NODE, "24.25.0", ""),
+    ("jdk", "JDK_VERSION=21.0.13+9", JDK, "21.0.13+9", "21.0.13.1+2"),
+    ("jdk", "JDK_VERSION=21.0.13.1+2", JDK, "21.0.13.1+2", ""),
+    ("jdk", "JDK_VERSION=21.0.13+9", '"jdk-21.0.13+9", "jdk-21.0.13+11"', "21.0.13+9", "21.0.13+11"),
+    ("build-container", CONTAINER.replace("{}", OLD), HUB, OLD, NEW),
+    ("build-container", CONTAINER.replace("{}", NEW), HUB, NEW, ""),
+    ("build-container", CONTAINER.replace("{}", NEW), HUB.replace(NEW, OLD), NEW, OLD),
+    ("pc-image-base", "BASE_URL=https://h/cloud/trixie/20261123-2671/x-20261123-2671.qcow2", BASES,
+     "20261123-2671", "20261217-2695"),
+    ("qemu-esp", 'QEMU_TAG="esp-develop-9.2.2-20260417"', "esp-develop-9.2.2-20261109",
+     "esp-develop-9.2.2-20260417", "esp-develop-9.2.2-20261109"),
+    ("qemu-esp", 'QEMU_TAG="esp-develop-20220919"', "esp-develop-9.2.2-20261109",
+     "esp-develop-20220919", "esp-develop-9.2.2-20261109"),
+    ("node", "NODE_VERSION=v24.21.0", "<html>", "", "no version found at https://nodejs.org"),
+    ("node", "renamed=1", NODE, "", "no pin found in https://raw.githubusercontent.com"),
+    ("node", "NODE_VERSION=v24.21.0", RuntimeError("cannot read it: 403"), "", "cannot read it: 403"),
+    ("node", RuntimeError("cannot read ours: 404"), NODE, "", "cannot read ours: 404"),
+    ("qemu-esp", 'QEMU_TAG="x"', "", "", "no version found at espressif/qemu"),
+])
+def test_a_builders_pin_is_compared_with_upstreams_page_and_never_moves(entry, ours, page, now, newest):
+    """The real policy entries over pieces of the real files and pages. No `now` = not read."""
+    rule = load_policy(pathlib.Path(__file__).parents[1] / "policy.toml")["extra"][entry]
+    remote = FakeRemote([A], releases=[{"tag": page}])
+
+    def read(url):
+        said = f"# a script\n{ours}\n" if url == rule["file"] and isinstance(ours, str) else (
+            ours if url == rule["file"] else page)
+        if isinstance(said, Exception):
+            raise said
+        return said
+    remote.page = read
+    f = examine_extra(entry, rule, "", remote)
+    assert f.current == now
+    if not now:
+        assert f.status == "manual" and f"not read this time ({newest}" in f.detail
+    elif newest:
+        assert (f.status, f.candidate) == ("manual", newest) and "a newer version exists" in f.detail
+    else:
+        assert f.status == "at-pin"
+
+
+@pytest.mark.parametrize("ours, theirs", [
+    (ConnectionResetError(104, "reset"), b""), (http.client.IncompleteRead(b"x"), b""), (b"\xff", b""),
+    (b'NODE_VERSION=v24.21.0\nQEMU_TAG="x"\n', http.client.IncompleteRead(b"[{"))],
+    ids=["reset", "cut-off", "no-text", "their-page-cut-off"])
+@pytest.mark.parametrize("entry", ["node", "qemu-esp"])
+def test_a_page_that_breaks_off_is_only_not_read(tmp_path, monkeypatch, entry, ours, theirs):
+    """Through the real reads of a page and of the releases."""
+    rule = load_policy(pathlib.Path(__file__).parents[1] / "policy.toml")["extra"][entry]
+
+    def urlopen(req, timeout):
+        said = ours if req.full_url == rule["file"] else theirs
+        if isinstance(said, Exception):
+            raise said
+        return io.BytesIO(said)
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    f = examine_extra(entry, rule, "", Remote(tmp_path))
+    assert f.status == "manual" and "not read this time (cannot read" in f.detail
+
+
+@pytest.mark.parametrize("said", [
+    http.client.IncompleteRead(b"{"),
+    http.client.RemoteDisconnected("Remote end closed connection without response")])
+@pytest.mark.parametrize("rule", [{"kind": "pypi", "package": "p"},
+                                  {"kind": "github-release", "repo": "o/r"}], ids=["pypi", "release"])
+def test_an_answer_that_breaks_off_keeps_the_pin_for_this_run(tmp_path, monkeypatch, rule, said):
+    def urlopen(req, timeout):
+        raise said
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    f = examine_extra("x", {**rule, "track": "release"}, "1.0.0", Remote(tmp_path))
+    assert f.status == "skipped" and "not reachable this run, pin kept" in f.detail
 
 
 @pytest.mark.parametrize("status", ["at-pin", "manual", "fault"])
