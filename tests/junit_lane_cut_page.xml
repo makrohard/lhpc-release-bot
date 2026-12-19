@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="1" tests="19" time="1573.364" timestamp="2026-12-14T22:17:32.481170+00:00" hostname="a3e37c60e035"><testcase classname="testlab.tests.release.test_release_verify" name="test_release_lane_reports_exactly_the_required_cases" time="0.686" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_every_binary_stack_has_a_binary_compatible_with_the_candidate" time="0.801" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_every_binary_stack_has_a_binary_the_candidate_installs" time="0.481" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_kiss" time="17.500" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_graywolf" time="5.769" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_chat" time="8.355" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_voice_gtk" time="4.389" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_voice_terminal" time="9.005" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcore_chat" time="46.931" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcore_chat_repeater" time="12.002" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcore_repeater" time="27.745" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcore_cli" time="11.941" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_reticulum" time="80.346" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_reticulum_nomadnet" time="30.463" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshtastic" time="31.211" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcom" time="274.395"><failure message="http.client.IncompleteRead: IncompleteRead(12600 bytes read)">self = &lt;http.client.HTTPResponse object at 0xff69c6036470&gt;, amt = None
+
+    def _read_chunked(self, amt=None):
+        assert self.chunked != _UNKNOWN
+        if amt is not None and amt &lt; 0:
+            amt = None
+        value = []
+        try:
+            while (chunk_left := self._get_chunk_left()) is not None:
+                if amt is not None and amt &lt;= chunk_left:
+                    value.append(self._safe_read(amt))
+                    self.chunk_left = chunk_left - amt
+                    break
+    
+&gt;               value.append(self._safe_read(chunk_left))
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+/usr/local/lib/python3.13/http/client.py:627: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;http.client.HTTPResponse object at 0xff69c6036470&gt;, amt = 1400
+
+    def _safe_read(self, amt):
+        """Read the number of bytes requested.
+    
+        This function should be used when &lt;amt&gt; bytes "should" be present for
+        reading. If the bytes are truly not available (due to EOF), then the
+        IncompleteRead exception can be used to detect the problem.
+        """
+        cursize = min(amt, _MIN_READ_BUF_SIZE)
+        data = self.fp.read(cursize)
+        if len(data) &gt;= amt:
+            return data
+        if len(data) &lt; cursize:
+&gt;           raise IncompleteRead(data, amt - len(data))
+E           http.client.IncompleteRead: IncompleteRead(1235 bytes read, 165 more expected)
+
+/usr/local/lib/python3.13/http/client.py:671: IncompleteRead
+
+The above exception was the direct cause of the following exception:
+
+env = {'LHPC_CHAIN_HEAVY': '1', 'LHPC_RELEASE_VERIFY': '1', 'DISPLAY': ':99', 'SHELL': '/bin/bash', ...}
+svc = &lt;lhpc.core.services.ControllerService object at 0xff69c5510e10&gt;
+
+    def test_release_meshcom(env, svc):
+        """The emulated MeshCom node from the published artifact: its web UI answers once the
+        firmware has booted (502 until then — that wait is the point), titled with the node call
+        LHPC set (the firmware writes `&lt;node call&gt; - Meshcom`, web_functions.cpp at its pin), showing
+        the node information without a login (no web password by default; the login page has the same
+        title) and loading its gzip-encoded stylesheet and script."""
+        stop(env, "kiss", "graywolf", require=False)
+        install_build(env, svc, "meshcom", timeout=2400)
+        _artifact_intact(svc, "meshcom")
+        _start(env, "meshcom", timeout=1200)
+        inst = instances.resolve(svc, named(env, "meshcom"))[1]
+        call = svc._resolved_param_value("meshcom", "run", "meshcom-qemu", "mc_callsign", inst=inst)
+        url = f"http://127.0.0.1:{port_of(env, 'meshcom', MESHCOM_UI)}/"
+&gt;       assert_web_ui(env, "meshcom", "meshcom-qemu", url, timeout=900, page=f"&lt;title&gt;{call} - Meshcom&lt;/title&gt;")
+
+testlab/tests/release/test_release_verify.py:585: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+testlab/lhpc_testlab/release.py:1167: in assert_web_ui
+    while (wrong := _web_ui_wrong(url, page, api, ctx)) and time.monotonic() &lt; deadline:
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+testlab/lhpc_testlab/release.py:1121: in _web_ui_wrong
+    status, body = _http_get(url, ctx)
+                   ^^^^^^^^^^^^^^^^^^^
+testlab/lhpc_testlab/release.py:1112: in _http_get
+    return r.status, r.read()
+                     ^^^^^^^^
+/usr/local/lib/python3.13/http/client.py:488: in read
+    return self._read_chunked(amt)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;http.client.HTTPResponse object at 0xff69c6036470&gt;, amt = None
+
+    def _read_chunked(self, amt=None):
+        assert self.chunked != _UNKNOWN
+        if amt is not None and amt &lt; 0:
+            amt = None
+        value = []
+        try:
+            while (chunk_left := self._get_chunk_left()) is not None:
+                if amt is not None and amt &lt;= chunk_left:
+                    value.append(self._safe_read(amt))
+                    self.chunk_left = chunk_left - amt
+                    break
+    
+                value.append(self._safe_read(chunk_left))
+                if amt is not None:
+                    amt -= chunk_left
+                self.chunk_left = 0
+            return b''.join(value)
+        except IncompleteRead as exc:
+&gt;           raise IncompleteRead(b''.join(value)) from exc
+E           http.client.IncompleteRead: IncompleteRead(12600 bytes read)
+
+/usr/local/lib/python3.13/http/client.py:633: IncompleteRead</failure></testcase><testcase classname="testlab.tests.release.test_release_verify" name="test_release_identity_matches_candidate_manifest" time="0.001"><skipped type="pytest.skip" message="not judged: test_release_meshcom did not pass, so the install is incomplete by that case's own report (the run is red already)">/tmp/repo/testlab/lhpc_testlab/release.py:324: not judged: test_release_meshcom did not pass, so the install is incomplete by that case's own report (the run is red already)</skipped></testcase><testcase classname="testlab.tests.release.test_release_verify" name="test_release_gui_predicate_names_only_gui_components" time="0.005" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshtastic_daemon" time="1011.147" /></testsuite></testsuites>

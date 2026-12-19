@@ -138,15 +138,15 @@ def test_a_re_run_of_the_opening_run_is_not_a_second_occurrence():
     assert titles == [False, False, False, True]
 
 
-def test_an_expiring_incident_promises_renewal_only_on_an_attributable_regression():
-    # The same rule as the README: an unmarked red writes no hold, so it renews nothing.
+def test_an_expiring_incident_promises_renewal_only_on_a_red_that_names_the_stack():
+    # The same rule as the README: any other red writes no hold on it, so it renews nothing.
     from bot import report as rp
     att = Attempt(run_id="9", version="0.12.10", base_sha="b" * 40, candidate_sha="c" * 40,
                   regression=["meshcore"])
     body = rp.incident(att, {"src/openhop-core": "holds meshcore"}, "https://example.invalid/r/9",
                        until="2026-10-23")
-    assert "attributable regression that holds them again renews" in body
-    assert "an unmarked red leaves it expired" in body and "a red one renews" not in body
+    assert "a red that names the stack again renews" in body
+    assert "any other red leaves it expired" in body
 
 
 # ---- one open issue per problem: a stop with no attempt, by stage, version and reason ----

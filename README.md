@@ -99,7 +99,7 @@ proved.
 | image | tags `loraham-images` (its annotation names any image a gate withheld: `withhold: <variant>`), waits for every variant not withheld (lite, desktop, pc-headless) | a red build, a draft release, missing evidence of a built variant, a withheld image published anyway, or a tag that no longer names this release's controller |
 | finalize | closes the attempt | anything still owed: it stays open instead |
 
-A run the bot waits on (controller CI, test lab, binary build, image build) whose first attempt is red only because a job lost its runner has its failed jobs re-run once, within the same time bound, and the second attempt is the one judged. Runner loss is what GitHub itself annotates on the job — "The runner has received a shutdown signal", "lost communication with the server" or "was not acquired by Runner" — and every other failed job must `needs` a lost one, directly or through other jobs (read from the run's own workflow file at its commit), and have started after it ended. The attempt issue notes the re-run. Any other red, a workflow file that cannot be read, too little time left, and a runner lost on any later attempt are judged as they are. In the test lab's `release-verify` and `slow-build` jobs (the two that write a JUnit), a job whose every failure carries the lanes' typed line `EXTERNAL-UNAVAILABLE what=<token>` — and no `STACK-REGRESSION` — failed on an external transfer, not on the candidate: its failed jobs are re-run after waits of 0, 1, 2, 5 and 10 minutes, at most five re-runs of either kind in one wait (six attempts), each only while the time left covers its wait plus the last attempt's duration. If the transfer is still unavailable after that, the release stops as `unproven, external`: nothing is attributed or held, the next scheduled run tries again, and a `degraded gate: <job>` issue tracks it. A red `testlab` job, CI, or a transfer that failed before the JUnit was written is judged as an ordinary red (the lanes retry their own downloads first). Evidence read from the re-run's artifacts is the second attempt's own upload, or one from a carried-over job that finished before any failed job started; anything else reads as absent.
+A run the bot waits on (controller CI, test lab, binary build, image build) whose first attempt is red only because a job lost its runner has its failed jobs re-run once, within the same time bound, and the second attempt is the one judged. Runner loss is what GitHub itself annotates on the job — "The runner has received a shutdown signal", "lost communication with the server" or "was not acquired by Runner" — and every other failed job must `needs` a lost one, directly or through other jobs (read from the run's own workflow file at its commit), and have started after it ended. The attempt issue notes the re-run. Any other red, a workflow file that cannot be read, too little time left, and a runner lost on any later attempt are judged as they are. In the test lab's `release-verify` and `slow-build` jobs (the two that write a JUnit), a job whose every failure carries the lanes' typed line `EXTERNAL-UNAVAILABLE what=<token>` — and no `STACK-REGRESSION` — failed on an external transfer, not on the candidate: its failed jobs are re-run after waits of 0, 1, 2, 5 and 10 minutes, at most five re-runs of either kind in one wait (six attempts), each only while the time left covers its wait plus the last attempt's duration. If the transfer is still unavailable after that, the release stops as `unproven, external`: that red names no stack, the next scheduled run tries again, and a `degraded gate: <job>` issue tracks it. A red `testlab` job, CI, or a transfer that failed before the JUnit was written is judged as an ordinary red (the lanes retry their own downloads first). Evidence read from the re-run's artifacts is the second attempt's own upload, or one from a carried-over job that finished before any failed job started; anything else reads as absent.
 
 When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history newer controllers read); in `index-v3.json` nothing is restored: an entry of a new composition stays (only a controller with exactly those pins selects it), and a rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and retries once — see [Freeze a pin](#freeze-a-pin).
 
@@ -184,39 +184,33 @@ writes itself carry `held_until` (below).
 
 ### When the bot freezes one itself
 
-If the release lane fails and its evidence NAMES the stack that failed, the bot holds that
-stack's composition itself, opens an incident and retries once with everything else still
-advancing. When the evidence is the binary builder's own (a stack's binary build failed at its
-compile step), only the inputs this candidate MOVED are held; the stack's other inputs keep moving. It never guesses: it acts only on an assertion the lane marked as that stack's own
-install, build, start or readiness, so an infrastructure failure, a cancelled run, or a case that
-failed while stopping its predecessor produces an ordinary failure report and no hold.
+When the proof of a candidate fails and the failure names a stack that moved an input in this run,
+the bot holds that stack, opens an incident and retries once with everything else still
+advancing. Several named stacks are held together. What names a stack:
 
-It refuses in three more places, each because a hold would be a lie: when the named stack moved
-nothing this run, so this run did not break it; when the stack has no input this bot may hold, as
-chat does not; and when the policy moved underneath it, which stops the chain rather than
-overwriting somebody's edit.
+| red | stack |
+|---|---|
+| CI job `meshcore-host` | meshcore |
+| CI job `rfdecode-meshtastic` / `rfdecode-reticulum` | meshtastic / reticulum |
+| a `release-verify` or `slow-build` case | the one its `STACK-REGRESSION stack=<id>` line names; without one, the stack id after `test_release_` or in the brackets of `test_slow_build_stack[...]` |
+| the Pi's binary build | the stack it builds; only the inputs this candidate moved are held |
 
-**The regression has to be confined to the release lane.** Any required job other than the lane
-going red is treated as a different problem and suppresses the hold — deliberately, because a
-lane that blames one stack while something else is also broken is not evidence about that stack.
-**A failure that also turns the ordinary `testlab` job red cannot produce a lane attribution.** A
-kiss readiness regression, for example, made the lane emit `STACK-REGRESSION stack=kiss
-phase=start` while six ordinary tests errored at setup with `Run FAILED for 'kiss'`, so the bot
-reported an ordinary failure and held nothing.
+When none of them moved, but LHPC's own libraries did (`[extra.lhpc-libraries]`), the libraries are
+held, provided a test was measured red: a `test (3.x)`, `guards` or `testlab` job, or a case of the
+two lanes. The case `test_release_meshtastic_daemon` counts here only: it tests a recorded develop
+commit, not the pin, so it names no stack.
 
-That does **not** mean a stack in the ordinary suite can never be held. It depends on the failure,
-not on the stack: a different fault in the same stack need not touch the ordinary cases at all,
-and owned binary-build attribution runs earlier and is unaffected by this rule.
+Nothing is held for a cancelled or timed-out run, a run of another commit or attempt, a lane case
+that failed on a typed external transfer (`EXTERNAL-UNAVAILABLE`), a report that cannot be read, or
+`pin-validation` (mostly LHPC's own check). Nor when nothing that is named has moved. The run then
+ends in an ordinary failure report. Any other failed download (in the Pi's build, CI or the `testlab`
+job) counts as an ordinary red.
 
-That is the intended trade, not an oversight: the alternative is a rule that can freeze an
-upstream pin while the real cause is somewhere else entirely. For a widely-depended-on stack the
-bot stops and reports, and a person decides whether to freeze.
+One fault can turn the cases of several stacks red, so the bot may hold an innocent stack. Nothing
+untested is released by that: the stack stays at its last proven pins until the hold ends.
 
-The rule is about ATTRIBUTION only. When a hold is already in place and the bot is merely proving
-the held baseline, the question is not "which stack may be blamed?" but "does this still pass?" —
-and a required job that ran on that commit and concluded failure answers it. So the same
-doubly-red shape reads `failed` there while it names nobody here, and the retry that measured it
-settles its parent instead of leaving the obligation open for ever.
+It also refuses when the policy moved underneath it: that stops the chain rather than overwriting
+somebody's edit.
 
 What it does, in order: recover the attempt and confirm the binary index is back, open or update
 one incident labelled `auto-freeze`, write the holds into `policy.toml` on `main`, then dispatch
@@ -226,8 +220,8 @@ link, and it does not block later releases, because by then the attempt is settl
 
 Every hold the bot writes carries `held_until`, seven days later. Until then it holds; from that
 date the input moves again and the next run proves it. A green release that moved it deletes the
-`freeze` and `held_until` lines and closes the incident (`finalize`); an attributable regression
-that holds the input again renews the date, and an unmarked red leaves it expired. To
+`freeze` and `held_until` lines and closes the incident (`finalize`); a red that names the stack
+again renews the date, and any other red leaves it expired. To
 lift it sooner, delete both lines, as with any other hold.
 
 **Close the incident when you thaw, not later.** A hold and its incident are two pieces of state,

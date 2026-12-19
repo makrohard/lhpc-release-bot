@@ -4,6 +4,8 @@ Milestones only.
 
 ## Unreleased
 
+- A red CI job, lane case or Pi build holds the stack it names although other jobs are red too;
+  when no named stack moved, LHPC's moved libraries are held.
 - The token variables are set only on the steps that run the bot, no longer workflow-wide.
 - pip and git on third-party code run in a new job `pins` with only a read-only `GITHUB_TOKEN`,
   never the release token; the plan checks its lock and stops when a library is added or

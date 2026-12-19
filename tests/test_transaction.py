@@ -332,7 +332,7 @@ def test_v3_the_build_stage_takes_its_own_entry_with_build_run_as_published(tmp_
     monkeypatch.setattr(cli, "MANIFEST", "m.toml")
     monkeypatch.setattr(cli.up, "load_policy", lambda p: BUILD_POLICY)
     monkeypatch.setattr(cli, "git", lambda *a, **k: "")
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.att.binary_index = "index-v3.json"
     entry = cli.entry_from_fragment(_frag(), "meshtastic", CAND)
     live = dict(entry, inputs={"meshtastic": "f" * 64}, published_at="2026-11-14T08:00:00Z",

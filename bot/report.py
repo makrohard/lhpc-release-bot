@@ -152,8 +152,8 @@ def incident(att, keys: dict, run_url: str, until: str = "") -> str:
         "",
         (f"**The hold expires on {until}** (`held_until`). From then on the held inputs move "
          f"again and the next run proves them: a green release that moved them deletes the hold "
-         f"and closes this issue; an attributable regression that holds them again renews it for "
-         f"another week, and an unmarked red leaves it expired. To lift it sooner, delete its "
+         f"and closes this issue; a red that names the stack again renews it for another week, and "
+         f"any other red leaves it expired. To lift it sooner, delete its "
          f"`freeze` and `held_until` lines from `policy.toml`." if until else
          "**This does not expire.** Neither a newer upstream release nor closing this issue lifts "
          "it. When the upstream fix is verified, delete the `freeze` lines named above from "

@@ -51,7 +51,7 @@ CI_WORKFLOW = "ci.yml"
 TESTLAB_WORKFLOW = "testlab.yml"
 BUILD_WORKFLOW = "build.yml"
 IMAGE_WORKFLOW = "build-images.yml"
-# The one required job whose red is the EXPECTED shape of a stack regression.
+# The job that runs the release lane's cases.
 LANE_JOB = "release-verify"
 
 
@@ -1250,13 +1250,9 @@ def _judge_build(ctx: Ctx, att: Attempt, number: int, unit: str, run: dict, entr
                    "Recovery settles the run before deciding anything; the attempt stays open "
                    "until it can.", detail=run.get("html_url", ""))
     if run.get("conclusion") != "success":
-        # A red builder is not by itself an upstream fault: it is just as likely to be the
-        # runner, the network, or a cancellation. It attributes only when the build ITSELF says
-        # the recipe broke — the same marker the release lane emits, written by the builder at
-        # its own compile step and read here, bound to this stack, this run and this candidate.
         # Attributed only from the Pi's build: a PC target's failure never holds a pin.
         if split_unit(unit)[1] == PI_TARGET:
-            att.regression = _builder_regression(ctx, split_unit(unit)[0], run_id, run, att)
+            att.regression = _builder_regression(ctx, split_unit(unit)[0], run, att)
         if att.regression:
             att.evidence = (f"binary build run {run_id} for {unit} on "
                             f"{att.candidate_sha[:9]}")
@@ -1515,65 +1511,27 @@ def entry_from_fragment(raw, stack: str, candidate_sha: str, target: str = PI_TA
     return frag
 
 
-def _builder_regression(ctx: Ctx, stack: str, run_id: int, run: dict, att: Attempt) -> list:
-    """`[stack]` when THIS builder execution blamed the recipe for THIS candidate, else `[]`.
-
-    Deliberately narrow, and bound at every step. `conclusion == "failure"` only — a cancelled or
-    timed-out builder says nothing about upstream. The builder must have written the evidence
-    file at its own compile step, naming exactly the stack it was dispatched for. And the
-    evidence must answer for THIS execution: a marker alone only says "some meshtastic build
-    broke once", which is not grounds to hold an upstream pin. So the run id, the run attempt and
-    the controller candidate are compared against what this attempt actually dispatched.
-
-    Anything else is an unclassified failure and gets an ordinary report — the right outcome for
-    a runner that died, a registry that was unreachable, or evidence from some other run.
-    """
+def _builder_regression(ctx: Ctx, stack: str, run: dict, att: Attempt) -> list:
+    """`[stack]` when the red builder run GitHub returned is the one this attempt dispatched, else
+    `[]`. A cancelled or timed-out builder says nothing about the stack. A re-run keeps the run id
+    while the attempt number changes, so the workflow, the run attempt and the builder commit are
+    compared with the record; the commit is the builder repo's head, not the candidate."""
     if run.get("conclusion") != "failure":
         return []
     rec = att.runs.get(f"binary:{stack}") or {}
-    raw = ctx.gh.artifact_member(BIN, run_id, f"out-{stack}-{run_id}", f"{stack}.regression",
-                                 rec.get("attempt", 1))
-    text = raw.decode("utf-8", "replace") if raw else ""
-    if af.attributed_stacks(text) != [stack]:
-        # It may only blame the stack it was dispatched for; anything else is a builder that has
-        # lost track of what it was building.
-        return []
-    # The run GitHub returned must be the execution this attempt started. A re-run keeps the run
-    # id while the attempt number changes, so evidence written by an earlier execution would
-    # otherwise be read as what a later red one proved. The builder SHA is compared against the
-    # BUILDER record — it is the builder repo's head, not the controller candidate.
     for what, got, want in (("workflow", run.get("workflow_id"), rec.get("workflow")),
                             ("run attempt", run.get("run_attempt", 1), rec.get("attempt", 1)),
                             ("builder commit", run.get("head_sha"), rec.get("sha"))):
         if not want:
-            # Nothing recorded to compare against. Absence is not agreement: a record this bot
-            # cannot check is a record it must not hold an upstream pin on.
-            ctx.summary(f"\nignoring {stack} build evidence: this attempt recorded no {what} "
-                        f"for the run it dispatched, so the evidence cannot be tied to it")
+            # Nothing recorded to compare against. Absence is not agreement.
+            ctx.summary(f"\nthe red {stack} build holds nothing: this attempt recorded no {what} "
+                        f"for the run it dispatched")
             return []
         if got != want:
-            ctx.summary(f"\nignoring {stack} build evidence: the run GitHub returned has "
+            ctx.summary(f"\nthe red {stack} build holds nothing: the run GitHub returned has "
                         f"{what} {got}, not the {what} {want} this attempt dispatched")
             return []
-    for field, expected in (("builder-run", str(run_id)),
-                            ("builder-attempt", str(rec.get("attempt", ""))),
-                            ("lhpc-commit", att.candidate_sha)):
-        got = _evidence_field(text, field)
-        if not expected or got != expected:
-            ctx.summary(f"\nignoring {stack} build evidence: {field} is {got or 'absent'}, not "
-                        f"{expected or 'anything this attempt can check'} — it does not answer "
-                        f"for this execution")
-            return []
     return [stack]
-
-
-def _evidence_field(text: str, field: str) -> str:
-    """One `field: value` line of the builder's evidence file, or `""`."""
-    for line in text.splitlines():
-        head, sep, rest = line.partition(":")
-        if sep and head.strip() == field:
-            return rest.strip()
-    return ""
 
 
 def _candidate_entry(ctx: Ctx, rec: dict, unit: str, candidate_sha: str):
@@ -1602,32 +1560,32 @@ def _live_index(ctx: Ctx, name: str) -> dict:
 
 
 def prove_verdict(ctx: Ctx, att: Attempt, number: int, settled: bool = False) -> tuple:
-    """`(problems, lane_only, junit)`: THE judgement of this attempt's recorded CI and testlab runs
+    """`(problems, runs, junit)`: THE judgement of this attempt's recorded CI and testlab runs
     (identity, off-lane, outcome, the release lane's JUnit cases). `stage_prove` and recovery
-    both ask it, so "proven" means one thing. `lane_only`: the lane's own cases were red and
-    nothing questions the runs' identity, the only shape that may name a stack.
+    both ask it, so "proven" means one thing. `runs` (name -> run as judged) and the lane's
+    `junit` are what `_blamed` reads.
 
     `settled` (recovery): the runs are judged as they stand after recovery cancelled them; no
     failed job is re-run and no degraded-gate report is written. The judgement is the same."""
-    identity, outcome = [], []
+    problems, runs = [], {}
     ci_wait = ci_bound(ctx.gh.file_at(LHPC, CI_WORKFLOW_PATH, att.candidate_sha))
     for name, required, bound in (("ci", REQUIRED_CI, ci_wait),
                                   ("testlab", REQUIRED_TESTLAB, BOUNDS["testlab"])):
         rec = att.runs.get(name)
         if not rec:
-            identity.append(f"{name}: this attempt never recorded a run")
+            problems.append(f"{name}: this attempt never recorded a run")
             continue
         run = (ctx.gh.wait(rec["repo"], int(rec["id"]), BOUNDS["settle"], poll_s=15, rerun=False)
                if settled else _wait(ctx, rec, bound, att, number, external=(name == "testlab")))
-        got_identity, got_offlane, got_outcome = _run_problems(ctx, att, name, rec, run,
-                                                                required)
+        runs[name] = run
+        identity, offlane, outcome = _run_problems(ctx, att, name, rec, run, required)
         if name == "testlab" and not run.get("timed_out") and not settled:
             # A transfer that stayed unavailable through every re-run proves nothing either way:
-            # `unproven, external` — in identity, so it can never attribute a stack. It is
-            # retried by the next scheduled run, and its gate is reported as degraded.
+            # `unproven, external`. It is retried by the next scheduled run, and its gate is
+            # reported as degraded.
             unresolved = run.get("external_unresolved") or []
             if unresolved:
-                identity.append("testlab: unproven, external — " + "; ".join(unresolved))
+                problems.append("testlab: unproven, external — " + "; ".join(unresolved))
             # A gate is examined only when its job succeeded on the attempt judged: a job that
             # was red for any other reason says nothing about the outage, so it closes nothing.
             try:
@@ -1638,14 +1596,7 @@ def prove_verdict(ctx: Ctx, att: Attempt, number: int, settled: bool = False) ->
                 green = set()           # a report that cannot be read closes nothing
             _degraded(ctx, "gate", {u.split(":", 1)[0]: u for u in unresolved},
                       examined=set(EXTERNAL_JUNIT) & green)
-        # A measured red OUTSIDE the release lane disqualifies an attribution exactly as a broken
-        # identity does, so it joins the same list here: the lane did not name it, and holding an
-        # upstream pin for it would freeze the wrong project.
-        identity += got_identity + got_offlane
-        # Only the LANE's own outcome may accompany an attribution. A red CI run is a different
-        # run answering a different question.
-        (outcome if name == "testlab" else identity).extend(got_outcome)
-    problems = identity + outcome
+        problems += identity + offlane + outcome
 
     lab = att.runs.get("testlab")
     junit = ctx.gh.artifact_member(LHPC, int(lab["id"]), "testlab-logs-release-verify",
@@ -1653,14 +1604,7 @@ def prove_verdict(ctx: Ctx, att: Attempt, number: int, settled: bool = False) ->
     unreadable, red = _release_case_problems(
         junit, required_release_cases(
             ctx.gh.file_at(LHPC, RELEASE_CASES_PATH, att.candidate_sha)))
-    # A stack may be named when the lane's cases failed and NOTHING questions the run's identity.
-    # The lane's own red conclusion is expected here and does not disqualify it. Evidence this bot
-    # could not read never blames an upstream project either, and needs no separate guard: the
-    # helper reports EITHER what it could not read OR what it read as red, never both, so `red`
-    # is non-empty only when the evidence was readable.
-    lane_only = bool(red) and not identity
-    problems += unreadable + red
-    return problems, lane_only, junit
+    return problems + unreadable + red, runs, junit
 
 
 def stage_prove(ctx: Ctx) -> int:
@@ -1681,19 +1625,18 @@ def stage_prove(ctx: Ctx) -> int:
     ctx.save_attempt(number, att)
     refused = _dispatch_gate_runs(ctx, att, number, list(GATE_RUNS))
 
-    problems, lane_only, junit = prove_verdict(ctx, att, number)
+    problems, runs, junit = prove_verdict(ctx, att, number)
 
     if problems:
-        # Record WHO the lane blamed, before stopping. Acting on it here would be wrong: the
+        # Record WHO the red runs blame, before stopping. Acting on it here would be wrong: the
         # index still holds this attempt's binaries, and a hold written before the rollback
         # would describe a composition that does not exist yet. Recovery acts on this.
-        att.regression = af.attributed_stacks(_failure_text(junit)) if lane_only else []
+        att.regression = _blamed(ctx, att, runs, junit)
         if att.regression:
-            unmarked = af.unattributed_failures(_failure_text(junit))
-            att.evidence = (f"release lane run {att.runs['testlab']['id']} attempt "
-                            f"{att.runs['testlab']['attempt']} on {att.candidate_sha[:9]}"
-                            + ("; " + " ".join(f"UNATTRIBUTED-FAILURE {c}" for c in unmarked)
-                               if unmarked else ""))
+            att.evidence = "red " + ", ".join(
+                f"{name} run {att.runs[name]['id']} attempt {att.runs[name].get('attempt', 1)}"
+                for name, run in runs.items() if run.get("conclusion") == "failure"
+                ) + f" on {att.candidate_sha[:9]}"
             ctx.save_attempt(number, att)
         raise Stop("prove", "the candidate is not proven:\n\n"
                    + "\n".join(f"- {p}" for p in problems),
@@ -1816,6 +1759,24 @@ def _red_runs(ctx: Ctx, runs: dict) -> str:
     return "\n".join(out)
 
 
+def _foreign(att: Attempt, name: str, rec: dict, run: dict) -> list:
+    """Why this run, as a whole, does not answer for this candidate: it did not finish, or it is
+    another commit's, another workflow's or another attempt's. [] when it answers."""
+    if run.get("timed_out"):
+        return [f"{name}: did not finish within its bound"]
+    out = []
+    if run.get("head_sha") != att.candidate_sha:
+        out.append(f"{name}: ran on {str(run.get('head_sha'))[:9]}, not on the candidate "
+                   f"{att.candidate_sha[:9]}")
+    if rec.get("workflow") and run.get("workflow_id") != rec["workflow"]:
+        out.append(f"{name}: is not the workflow this attempt dispatched")
+    attempt_no = run.get("run_attempt", 1)
+    if attempt_no != rec.get("attempt", 1):
+        out.append(f"{name}: attempt {attempt_no} is not the attempt this run started "
+                   f"({rec.get('attempt')})")
+    return out
+
+
 def _run_problems(ctx: Ctx, att: Attempt, name: str, rec: dict, run: dict,
                   required) -> tuple:
     """`(identity, offlane, outcome)` — why this run is not evidence, split by KIND.
@@ -1824,32 +1785,15 @@ def _run_problems(ctx: Ctx, att: Attempt, name: str, rec: dict, run: dict,
       a different workflow, a different attempt, a timeout, a cancellation, a required job that
       is missing or skipped. Nothing here was measured.
     * `offlane` is a MEASURED negative that the release lane did not produce — an ordinary
-      required job going red. Something really is broken; the release lane just did not say so,
-      and it names no stack.
-    * `outcome` is the one thing an attributed regression is expected to produce: this run, or
-      the lane job itself, concluded `failure`.
-
-    `offlane` stays apart from `identity`: it blocks ATTRIBUTION (freezing an upstream pin for
-    someone else's breakage blames the innocent) while still counting as a measured negative when
-    the question is only "does this still pass?".
+      required job going red.
+    * `outcome` is this run, or the lane job itself, having concluded `failure`.
     """
-    identity, offlane, outcome = [], [], []
+    identity, offlane, outcome = _foreign(att, name, rec, run), [], []
     if run.get("timed_out"):
-        return ([f"{name}: did not finish within its bound"], [], [])
-    if run.get("head_sha") != att.candidate_sha:
-        identity.append(f"{name}: ran on {str(run.get('head_sha'))[:9]}, not on the candidate "
-                        f"{att.candidate_sha[:9]}")
-    if rec.get("workflow") and run.get("workflow_id") != rec["workflow"]:
-        identity.append(f"{name}: is not the workflow this attempt dispatched")
+        return identity, [], []
     attempt_no = run.get("run_attempt", 1)
-    if attempt_no != rec.get("attempt", 1):
-        identity.append(f"{name}: attempt {attempt_no} is not the attempt this run started "
-                        f"({rec.get('attempt')})")
     if run.get("conclusion") != "success":
-        # ONLY `failure`. A lane whose cases failed concludes failure, and that is the signal.
-        # `cancelled` is not: pytest still writes its JUnit on interrupt, so a run somebody
-        # cancelled mid-lane publishes a partial file with one marked failure in it — and
-        # treating that as the expected shape would freeze a stack on a cancelled run.
+        # ONLY `failure` is an answer: a cancelled run measured nothing to the end.
         (outcome if run.get("conclusion") == "failure" else identity).append(
             f"{name}: {run.get('conclusion')}")
     jobs = {j["name"]: j for j in ctx.gh.jobs(LHPC, int(rec["id"]), attempt_no)}
@@ -1862,43 +1806,57 @@ def _run_problems(ctx: Ctx, att: Attempt, name: str, rec: dict, run: dict,
             # commit measured nothing here, red or green.
             identity.append(f"{job_name}: ran on another commit")
         elif job.get("conclusion") != "success":
-            # The LANE's own red is the expected shape of a regression. Any OTHER required job
-            # going red is a different problem: it was measured, but freezing upstream pins for
-            # it would blame the innocent while the real cause stays live.
             (outcome if job_name == LANE_JOB and job.get("conclusion") == "failure"
              else offlane if job.get("conclusion") == "failure"
              else identity).append(f"{job_name}: {job.get('conclusion')}")
     return identity, offlane, outcome
 
 
-def _failure_text(junit: bytes) -> str:
-    """The text of FAILING cases only, and the names of any that failed unmarked.
-
-    Two reasons not to search the whole document. A marker in `system-out`, in a skip reason or
-    in a passing case is not a failure. And a failure with no marker beside marked ones means
-    something happened that nobody attributed — a teardown that left a band held, say — so the
-    caller must see it and refuse rather than believe the marker it can read.
-    """
-    if not junit:
-        return ""
+def _red_cases(junit: bytes) -> list:
+    """`(case name, text)` of each failure and error in a JUnit; [] when it cannot be read. Typed
+    external transfers are left out: they measured nothing. Only failing cases count: a marker in
+    `system-out`, in a skip reason or in a passing case is not a failure."""
     import xml.etree.ElementTree as ET  # noqa: S405
     try:
-        root = ET.fromstring(junit)     # noqa: S314
+        root = ET.fromstring(junit or b"")     # noqa: S314
     except ET.ParseError:
-        return ""
-    out = []
-    for case in root.iter("testcase"):
-        bad = [e for e in case if e.tag in ("failure", "error")]
-        if not bad:
+        return []
+    found = [(case.get("name", ""), (bad.get("message") or "") + "\n" + (bad.text or ""))
+             for case in root.iter("testcase") for bad in case if bad.tag in ("failure", "error")]
+    return [(name, text) for name, text in found
+            if not EXTERNAL.search(text) or af.REGRESSION.search(text)]
+
+
+def _blamed(ctx: Ctx, att: Attempt, runs: dict, junit: bytes) -> list:
+    """The stacks the red runs name, and `af.LIBRARIES` when a test was measured red at all.
+
+    A run names somebody only when it answers for this candidate and concluded `failure`; a
+    cancelled, timed-out or foreign one names nobody, and the other run still counts. Within it
+    only jobs that concluded `failure` are read: a job of one stack (`af.JOB_STACK`), and the
+    failing cases of the two jobs that write a JUnit. Evidence that cannot be read names nobody."""
+    known = set(mf.components_of(
+        ctx.gh.file_at(LHPC, MANIFEST, att.candidate_sha) or "").values())
+    stacks, measured = set(), False
+    for name, run in runs.items():
+        rec = att.runs[name]
+        if run.get("conclusion") != "failure" or _foreign(att, name, rec, run):
             continue
-        text = " ".join((e.get("message") or "") + " " + (e.text or "") for e in bad)
-        if af.REGRESSION.search(text):
-            out.append(text)
-        else:
-            # Named so it cannot be read as an attribution, and so `decide` sees a stack it
-            # cannot group and refuses.
-            out.append(f"UNATTRIBUTED-FAILURE {case.get('name', '?')}")
-    return "\n".join(out)
+        run_id, attempt = int(rec["id"]), rec.get("attempt", 1)
+        try:
+            red = [j["name"] for j in ctx.gh.jobs(LHPC, run_id, attempt)
+                   if j.get("conclusion") == "failure"]
+        except GitHubError:
+            continue
+        cases = _red_cases(junit) if LANE_JOB in red else []
+        if "slow-build" in red:
+            with contextlib.suppress(GitHubError, zipfile.BadZipFile):
+                cases += _red_cases(ctx.gh.artifact_member(
+                    LHPC, run_id, *EXTERNAL_JUNIT["slow-build"], attempt))
+        stacks.update(af.JOB_STACK[job] for job in red if job in af.JOB_STACK)
+        for case, text in cases:
+            stacks.update(af.case_stacks(case, text, known))
+        measured = measured or bool(cases) or any(af.MEASURES.fullmatch(job) for job in red)
+    return sorted(stacks) + ([af.LIBRARIES] if measured else [])
 
 
 def _release_case_problems(junit: bytes, required) -> tuple:
@@ -2833,9 +2791,8 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
         return
     bot = ctx.clone(BOT, "main", token=ctx.bot_token or ctx.token)
     policy_p = bot / "policy.toml"
-    keys, refusal = af.decide(att.regression, att.moved_keys, manifest,
+    held, refusal = af.decide(att.regression, att.moved_keys, manifest,
                               up.load_policy(policy_p),
-                              unattributed=af.unattributed_failures(att.evidence),
                               moved_only=att.evidence.startswith("binary build run"))
     if refusal:
         # In the run's summary, not only on stdout: a refused build hold is the internal-regression
@@ -2845,6 +2802,8 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
 
     # The record owes the retry BEFORE any issue says so: a run lost after the issue write must
     # leave a record that still blocks the next release, not one that reads as settled.
+    att.regression = sorted(held)
+    keys = {key: why for of_stack in held.values() for key, why in of_stack.items()}
     att.frozen = sorted(keys)
     ctx.save_attempt(number, att)
     incident = af.already_open(ctx.bot_gh.open_issues(BOT, af.LABEL), att.regression)

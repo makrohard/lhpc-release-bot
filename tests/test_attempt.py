@@ -323,10 +323,10 @@ def test_a_failed_read_after_a_dispatch_keeps_the_run_and_its_identity(tmp_path,
                                                                        body):
     """A 500 on the first read of a build just started must not lose the dispatch reply's id.
     The id is recorded at once; workflow and commit come from the run the wait returns,
-    and are saved before the evidence is judged, so the builder's marker still attributes."""
+    and are saved before the evidence is judged, so the red build still names its stack."""
     from bot import cli
     from bot.gh import GitHubError
-    from tests.test_autofreeze import BUILD_POLICY, _BuildCtx, _evidence
+    from tests.test_autofreeze import BUILD_POLICY, _BuildCtx
 
     class Ctx(_BuildCtx):
         record_run = cli.Ctx.record_run         # the real one
@@ -371,7 +371,7 @@ def test_a_failed_read_after_a_dispatch_keeps_the_run_and_its_identity(tmp_path,
         return real_entry(c, rec, stack, candidate)
 
     monkeypatch.setattr(cli, "_candidate_entry", entry)
-    ctx = Ctx(tmp_path, _evidence(run="777"))
+    ctx = Ctx(tmp_path)
     ctx.records = []
     ctx.gh.run = blip
     with pytest.raises(cli.Stop):
@@ -394,7 +394,7 @@ def test_the_build_stage_run_twice_dispatches_one_build(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "MANIFEST", "m.toml")
     monkeypatch.setattr(cli.up, "load_policy", lambda p: BUILD_POLICY)
     monkeypatch.setattr(cli, "git", lambda *a, **k: "")
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     waited, wait = [], ctx.gh.wait
 
     def counted(repo, run_id, bound):
@@ -436,7 +436,7 @@ def test_a_record_built_from_a_full_history_index_stays_small(tmp_path, monkeypa
     monkeypatch.setattr(cli, "MANIFEST", "m.toml")
     monkeypatch.setattr(cli.up, "load_policy", lambda p: BUILD_POLICY)
     monkeypatch.setattr(cli, "git", lambda *a, **k: "")
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.att.binary_index = "index-v3.json"
     ctx.gh.release_asset = lambda repo, tag, name: json.dumps(index).encode()
     with pytest.raises(cli.Stop):
@@ -477,7 +477,7 @@ class _TargetsCtx:
                  open_issue=""):
         self.gh = self.bot_gh = self
         self.stack, self.index, self.red, self.unclaimed = stack, index, set(red), set(unclaimed)
-        # `regress`: red runs whose builder blamed the recipe, as their own execution.
+        # `regress`: red runs GitHub returns with the builder commit that was recorded.
         self.timeouts, self.regress, self.open_issue = set(timeouts), set(regress), open_issue
         self.log, self.summaries, self.frags = [], [], {}
         self.opened, self.closed, self.saved_notes = [], [], []
@@ -522,10 +522,6 @@ class _TargetsCtx:
 
     def artifact_member(self, repo, run_id, name, suffix, attempt=1):
         import json
-        if suffix.endswith(".regression"):
-            return (f"STACK-REGRESSION stack={self.stack} phase=build\nbuilder-run: {run_id}\n"
-                    f"builder-attempt: 1\nlhpc-commit: {CAND}\n".encode()
-                    if int(run_id) in self.regress else b"")
         if suffix != ".frag.json" or int(run_id) in self.unclaimed:
             return b""
         stack, target = self.frags[int(run_id)]
@@ -644,7 +640,7 @@ def test_every_target_is_claimed_before_a_red_one_stops_the_stage(monkeypatch):
 
 
 def test_a_red_pc_build_is_flagged_and_never_stops_the_release(monkeypatch):
-    """The amd64-resolute build (run 701) is red, even with the builder blaming the recipe: the
+    """The amd64-resolute build (run 701) is red, although it is the recorded execution: the
     Pi's build is published, the stage goes on, the PC target is noted and flagged, and no pin is
     held for it."""
     ctx = _TargetsCtx("meshcom", _meshcom_index(), red={701}, unclaimed={701}, regress={701})
@@ -671,7 +667,7 @@ def test_a_pc_target_published_again_closes_its_issue(monkeypatch):
     assert ctx.closed == [9] and ctx.opened == []
 
 
-def test_a_pi_build_blamed_by_its_builder_still_stops_and_holds_the_stack(monkeypatch):
+def test_a_red_pi_build_still_stops_and_names_its_stack(monkeypatch):
     from bot import cli
     ctx = _TargetsCtx("meshcom", _meshcom_index(), red={700}, unclaimed={700}, regress={700})
     with pytest.raises(cli.Stop, match="meshcom binary build did not succeed"):

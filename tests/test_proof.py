@@ -300,9 +300,7 @@ def _split(**over):
 
 
 # ------------------------------------------------- `stage_prove` itself, not only its helper
-# The rule "an off-lane red may never permit a freeze" is a SAFETY rule: acting on it wrongly
-# holds an upstream project's pin for a breakage it did not cause. It is worth driving the real
-# stage for, rather than asserting on the text of the line that implements it.
+# Which red holds which stack: tests/test_autofreeze.py, from this stage to the written hold.
 
 
 class _ProveCtx:
@@ -369,23 +367,7 @@ class _ProveCtx:
 
     def file_at(self, repo, path, sha):
         import json
-        return json.dumps({"required_cases": REQUIRED_CASES})
-
-
-def _prove(*, ordinary="success"):
-    """Drive the real `stage_prove` with the lane red and its blame marker in the JUnit, and the
-    ordinary `testlab` job at `ordinary`. Returns the attempt after the stop."""
-    import pytest
-
-    from bot import cli
-    green = [{"name": n, "conclusion": "success", "head_sha": CAND} for n in cli.REQUIRED_CI]
-    lane = [{"name": "testlab", "conclusion": ordinary, "head_sha": CAND},
-            {"name": "slow-build", "conclusion": "success", "head_sha": CAND},
-            {"name": cli.LANE_JOB, "conclusion": "failure", "head_sha": CAND}]
-    ctx = _ProveCtx(jobs_by_run={5: green, 6: lane})
-    with pytest.raises(cli.Stop):
-        cli.stage_prove(ctx)
-    return ctx.att
+        return json.dumps({"required_cases": REQUIRED_CASES}) if path.endswith(".json") else ""
 
 
 class _GreenLaneCtx(_ProveCtx):
@@ -406,12 +388,11 @@ def _ci_red_lane_green():
 
 def test_prove_and_recovery_ask_one_verdict_ci_red_lane_green():
     """`prove_verdict` is the one judgement `stage_prove` and recovery share. CI red with the lane
-    green is not proven, names no stack, and the stage stops on exactly the same problems."""
+    green is not proven, and the stage stops on exactly the same problems."""
     from bot import cli
     ctx = _ci_red_lane_green()
     ctx.att.runs["testlab"] = ctx.record_run("o/r", 6)
-    problems, lane_only, _ = cli.prove_verdict(ctx, ctx.att, 7)
-    assert problems and not lane_only
+    problems, _, _ = cli.prove_verdict(ctx, ctx.att, 7)
     assert problems == ["test (3.12): failure", "ci: failure"]
 
     staged = _ci_red_lane_green()
@@ -419,45 +400,16 @@ def test_prove_and_recovery_ask_one_verdict_ci_red_lane_green():
         cli.stage_prove(staged)
     assert stop.value.observed == "the candidate is not proven:\n\n" + "\n".join(
         f"- {p}" for p in problems)
-    assert staged.att.regression == []
 
 
 def test_a_record_without_a_lane_run_is_not_proven_and_does_not_crash():
     """Recovery asks about attempts whose prove stage never ran."""
     from bot import cli
     ctx = _ci_red_lane_green()
-    problems, lane_only, junit = cli.prove_verdict(ctx, ctx.att, 7)
+    problems, runs, junit = cli.prove_verdict(ctx, ctx.att, 7)
     assert "testlab: this attempt never recorded a run" in problems
     assert "the release lane produced no JUnit — its cases cannot be confirmed" in problems
-    assert junit is None and not lane_only
-
-
-def test_a_red_ci_run_keeps_the_lane_from_naming_a_stack_even_with_its_required_jobs_green():
-    """The CI run concluded failure on a job outside REQUIRED_CI. That is CI's answer, not the
-    lane's: it may never accompany an attribution."""
-    from bot import cli
-    ci = [{"name": n, "conclusion": "success", "head_sha": CAND} for n in cli.REQUIRED_CI]
-    ci.append({"name": "docs", "conclusion": "failure", "head_sha": CAND})
-    lane = [{"name": "testlab", "conclusion": "success", "head_sha": CAND},
-            {"name": "slow-build", "conclusion": "success", "head_sha": CAND},
-            {"name": cli.LANE_JOB, "conclusion": "failure", "head_sha": CAND}]
-    ctx = _ProveCtx(jobs_by_run={5: ci, 6: lane})
-    with pytest.raises(cli.Stop):
-        cli.stage_prove(ctx)
-    assert ctx.att.regression == []
-
-
-def test_a_lane_regression_alone_names_the_stack_it_blamed():
-    """The control. Without it the next case would pass for the wrong reason."""
-    assert _prove(ordinary="success").regression == ["kiss"]
-
-
-def test_an_ordinary_job_red_alongside_the_lane_names_nobody():
-    """The safety rule, driven through the real stage. The lane blamed kiss and the marker is
-    there to be read — but something outside the lane is broken too, so this run is not evidence
-    about kiss, and no pin of anyone's may be held on it."""
-    assert _prove(ordinary="failure").regression == [], \
-        "a red that the release lane did not produce must never permit a freeze"
+    assert junit is None and list(runs) == ["ci"]
 
 
 def test_the_lane_job_name_is_the_one_the_workflow_declares():
@@ -641,8 +593,7 @@ def test_the_held_baseline_is_dispatched_at_a_ref_not_a_commit():
 
 def test_unreadable_and_red_are_never_both_reported():
     """The contract every caller leans on: reading has to succeed before there is anything to
-    judge, so a non-empty `red` is by itself proof that the evidence was readable. Without it,
-    `lane_only` would need its own guard to keep an unreadable artifact from blaming upstream."""
+    judge, so a non-empty `red` is by itself proof that the evidence was readable."""
     for xml, required in ((b"", REQUIRED_CASES), (b"<not xml", REQUIRED_CASES),
                           (junit(ALL), []), (junit(ALL), REQUIRED_CASES),
                           (junit([*ALL[:-1], case("test_release_meshcom", "<failure/>")]),

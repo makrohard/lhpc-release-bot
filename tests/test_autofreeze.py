@@ -1,9 +1,4 @@
-"""Holding a stack an update broke, and — mostly — refusing to.
-
-The cases that matter are the refusals. A hold written on a guess pins the wrong stack for weeks
-while the real cause stays live, so every path that cannot name its stack must produce an
-ordinary failure and no freeze at all.
-"""
+"""Holding a stack an update broke, and refusing to when nothing measured names one that moved."""
 from __future__ import annotations
 
 import json
@@ -13,6 +8,7 @@ import pytest
 
 from bot import autofreeze as af
 from bot.attempt import Attempt
+from bot.gh import GitHubError
 
 MANIFEST = """
 [[stack]]
@@ -71,12 +67,6 @@ def test_an_ordinary_failure_names_nobody():
     for text in ("", "Error: The operation was canceled.", "ConnectionResetError",
                  "FAILED tests/release/test_release_verify.py::test_release_chat"):
         assert af.attributed_stacks(text) == []
-
-
-def test_a_case_name_alone_is_not_attribution():
-    """`test_release_chat` can fail while stopping the stack before it, or while the fake daemon
-    is prepared. Freezing chat for that would hold the wrong thing indefinitely."""
-    assert af.attributed_stacks("FAILED ...::test_release_chat - AssertionError: band busy") == []
 
 
 def test_the_grammar_is_read_exactly_as_the_lane_publishes_it():
@@ -139,14 +129,16 @@ def test_every_tracked_extra_in_the_real_policy_has_an_owner():
         assert name in af._EXTRA_STACK, f"extra.{name} is tracked but no stack owns it"
 
 
-def test_the_lock_extra_is_never_held_automatically():
-    """LHPC's libraries belong to LHPC itself, a stack no testlab case names: a red release after
-    a lock move is never held by `decide` on its own (a person freezes the input)."""
+def test_the_libraries_are_held_only_when_no_blamed_stack_moved():
     policy = {**POLICY, "extra": {**POLICY["extra"],
                                   "lhpc-libraries": {"kind": "lhpc-lock", "track": "release"}}}
-    assert "extra.lhpc-libraries" not in af.stack_inputs(MANIFEST, ["meshcore"], policy)
-    keys, why = af.decide(["meshcore"], ["extra.lhpc-libraries"], MANIFEST, policy)
-    assert keys == {} and "moved nothing this run" in why
+    moved = ["src/openhop-core", "extra.lhpc-libraries"]
+    held, _ = af.decide(["meshcore", af.LIBRARIES], moved, MANIFEST, policy)
+    assert list(held) == ["meshcore"]
+    held, _ = af.decide(["kiss", af.LIBRARIES], moved, MANIFEST, policy)
+    assert held == {af.LIBRARIES: {"extra.lhpc-libraries": "holds lhpc"}}
+    held, why = af.decide(["meshcore"], moved[1:], MANIFEST, policy)
+    assert held == {} and "moved nothing this run" in why
 
 
 def test_an_owned_input_is_not_held_on_its_own():
@@ -170,7 +162,7 @@ def test_a_stack_that_moved_nothing_is_not_held():
 
 def test_a_stack_with_nothing_holdable_is_refused_rather_than_held_emptily():
     keys, why = af.decide(["chat"], ["src/LoRaHAM_Daemon"], MANIFEST, POLICY)
-    assert keys == {} and "no input this bot may hold" in why
+    assert keys == {} and "moved nothing this run that this bot may hold" in why
 
 
 def test_an_artifact_source_cannot_be_held_and_says_so():
@@ -185,8 +177,14 @@ def test_an_artifact_source_cannot_be_held_and_says_so():
 
 
 def test_a_named_stack_that_moved_is_held():
-    keys, why = af.decide(["meshcore"], ["src/openhop-core"], MANIFEST, POLICY)
-    assert why == "" and set(keys) == {"src/openhop-core", "src/meshcore-cli"}
+    held, why = af.decide(["meshcore"], ["src/openhop-core"], MANIFEST, POLICY)
+    assert why == "" and set(held["meshcore"]) == {"src/openhop-core", "src/meshcore-cli"}
+
+
+def test_of_two_blamed_stacks_only_the_one_that_moved_is_held():
+    """One stack's failure can leave a band held and make its neighbour's case fail too."""
+    held, why = af.decide(["kiss", "meshcore"], ["src/openhop-core"], MANIFEST, POLICY)
+    assert why == "" and list(held) == ["meshcore"]
 
 
 # ------------------------------------------------------------------ the edit itself
@@ -416,43 +414,255 @@ def test_a_build_failure_that_moved_nothing_of_its_stack_is_reported_not_held(fr
     assert freeze_ctx.gh.dispatched == [] and not freeze_ctx.bot_gh.issues
     assert any("no automatic hold" in s for s in freeze_ctx.summaries)
 
-# ------------------------------------------------------------------ the cascade the lane warns of
+class _IssueStore:
+    """Issue STATE, because that is what the lookup actually reads. A record whose issue was
+    closed is invisible to `open_attempts`, however unresolved its body says it is."""
 
-def test_an_unexplained_failure_beside_a_marked_one_refuses():
-    """The shape the lane's own docstring warns about: a teardown leaves a band held, the NEXT
-    stack's marked readiness assertion fails, and its marker is the only one in the file. Holding
-    on that would freeze whichever stack happened to run next."""
-    keys, why = af.decide(["meshcore"], ["src/openhop-core"], MANIFEST, POLICY,
-                          unattributed=["test_release_voice"])
-    assert keys == {} and "named no stack" in why
+    def __init__(self):
+        self.issues = {}          # number -> {"state", "body", "labels", "title"}
+        self.by_issue = {}        # number -> [comment body]
+        self.next = 40
+        self.dispatched = []
+
+    # -- the GitHub surface the bot uses --------------------------------------------------
+    def create_issue(self, repo, title, body, labels):
+        self.next += 1
+        self.issues[self.next] = {"state": "open", "body": body, "labels": list(labels),
+                                  "title": title}
+        return {"number": self.next}
+
+    def update_issue(self, repo, number, **fields):
+        self.issues[number].update(fields)
+        return {}
+
+    def open_issues(self, repo, label):
+        return [{"number": n, "title": i["title"], "body": i["body"]}
+                for n, i in self.issues.items()
+                if i["state"] == "open" and label in i["labels"]]
+
+    def comment(self, repo, number, body):
+        self.by_issue.setdefault(number, []).append(body)
+        return {}
+
+    def comments(self, repo, number):
+        return [{"body": b, "user": {"login": "github-actions[bot]"}} for b in self.by_issue.get(number, [])]
+
+    def dispatch(self, repo, workflow, ref, inputs=None):
+        self.dispatched.append(inputs or {})
+        return 777
 
 
-def test_a_clean_lane_failure_still_holds():
-    keys, why = af.decide(["meshcore"], ["src/openhop-core"], MANIFEST, POLICY, unattributed=[])
-    assert why == "" and keys
+# ------------------------------------------- from a red candidate to the hold, through the stages
+
+NIGHT_STACKS = {"meshcore": ["src/openhop-core", "src/openhop-repeater", "src/meshcore-cli"],
+                "meshcom": ["src/MeshCom-Firmware"], "kiss": ["src/loraham-kiss-tnc"],
+                "chat": ["src/chat"], "reticulum": ["src/reticulum"],
+                "meshtastic": ["src/meshtastic-python"]}
+NIGHT_MANIFEST = "".join(
+    f'[[stack]]\nid = "{stack}"\n' + "".join(
+        f'  [[stack.component]]\n  id = "{path[4:]}"\n  [stack.component.source]\n'
+        f'  path = "{path}"\n  pin_commit = "{"a" * 40}"\n' for path in paths)
+    for stack, paths in NIGHT_STACKS.items())
+NIGHT_POLICY = ("".join(f'[source."{path}"]\ntrack = "tip"\n\n'
+                        for paths in NIGHT_STACKS.values() for path in paths)
+                + '[extra.lhpc-libraries]\nkind = "lhpc-lock"\ntrack = "release"\n')
+LIBRARIES = "extra.lhpc-libraries"
+MESHCORE = set(NIGHT_STACKS["meshcore"])
+LANE_CASES = ["test_release_kiss", "test_release_meshcom"]
 
 
-def test_only_failing_cases_are_read_for_attribution():
-    """A marker in a passing case, a skip reason or captured output is not a failure."""
-    from bot.cli import _failure_text
-    junit = (
-        b'<testsuites><testsuite>'
-        b'<testcase name="test_release_kiss">'
-        b'<system-out>STACK-REGRESSION stack=kiss phase=start</system-out></testcase>'
-        b'<testcase name="test_release_voice">'
-        b'<skipped message="STACK-REGRESSION stack=voice phase=build"/></testcase>'
-        b'<testcase name="test_release_meshcore">'
-        b'<failure message="STACK-REGRESSION stack=meshcore phase=readiness">boom</failure>'
-        b'</testcase></testsuite></testsuites>')
-    text = _failure_text(junit)
-    assert af.attributed_stacks(text) == ["meshcore"]
+def _junit(**red) -> bytes:
+    """The lane's JUnit: every required case, red with the given text where one is given."""
+    names = [*LANE_CASES, *(n for n in red if n not in LANE_CASES)]
+    return ("<testsuite>" + "".join(
+        f'<testcase name="{n}">' + (f"<failure>{red[n]}</failure>" if n in red else "")
+        + "</testcase>" for n in names) + "</testsuite>").encode()
 
 
-def test_a_failing_case_with_no_marker_is_named_as_unattributed():
-    from bot.cli import _failure_text
-    junit = (b'<testsuites><testsuite><testcase name="test_release_voice">'
-             b'<failure message="stop failed">rc 1</failure></testcase></testsuite></testsuites>')
-    assert af.unattributed_failures(_failure_text(junit)) == ["test_release_voice"]
+def _marked(stack: str) -> str:
+    return f"AssertionError: STACK-REGRESSION stack={stack} phase=start"
+
+
+class _NightGh(_IssueStore):
+    """The GitHub one candidate is proved on: CI run 5 and testlab run 6, their jobs green but for
+    `red` (job -> conclusion), each run red when a job is; `runs` (run id -> fields) overrides."""
+
+    def __init__(self, red, lane, slow, runs):
+        super().__init__()
+        self.red, self.junits, self.over = red, {"release": lane, "slow-build": slow}, runs
+
+    def ref(self, repo, ref):
+        return "b" * 40
+
+    def file_at(self, repo, path, sha):
+        return (json.dumps({"required_cases": LANE_CASES}) if path.endswith(".json") else
+                NIGHT_MANIFEST if path.endswith(".toml") else "")
+
+    def dispatch(self, repo, workflow, ref, inputs=None):
+        if workflow == "release.yml":
+            return super().dispatch(repo, workflow, ref, inputs)
+        return 6 if (inputs or {}).get("release_verify") else 9
+
+    def wait(self, repo, run_id, bound, external=None):
+        red = any(j["conclusion"] != "success" for j in self.jobs(repo, run_id))
+        return {"head_sha": "c" * 40, "workflow_id": 42, "run_attempt": 1,
+                "conclusion": "failure" if red else "success", **self.over.get(int(run_id), {})}
+
+    def jobs(self, repo, run_id, attempt=1):
+        from bot import cli
+        required = {5: cli.REQUIRED_CI, 6: cli.REQUIRED_TESTLAB}.get(int(run_id), ())
+        names = [*required, *(n for n in self.red if n.startswith(("rfdecode", "guards"))
+                              and int(run_id) == 5)]
+        return [{"name": n, "conclusion": self.red.get(n, "success"), "head_sha": "c" * 40}
+                for n in names]
+
+    def failing_jobs(self, repo, run_id, attempt, lines=20):
+        return []
+
+    def artifact_member(self, repo, run_id, name, member, attempt=1):
+        raw = next(raw for part, raw in self.junits.items() if part in member)
+        if isinstance(raw, Exception):
+            raise raw
+        return raw
+
+
+class _NightCtx(FakeCtx):
+    run_id = attempt_id = "100"
+
+    def __init__(self, tmp_path, gh, moved):
+        super().__init__(tmp_path)
+        self.gh = self.bot_gh = gh
+        self.att = _att(state="prepared", regression=[], evidence="", moved_keys=list(moved),
+                        branch="pins/1", runs={"ci": self.record_run("o/r", 5)})
+
+    def find_attempt(self, wanted=""):
+        return 5, self.att
+
+    def record_run(self, repo, run_id):
+        return {"repo": repo, "id": int(run_id), "workflow": 42, "attempt": 1, "sha": "c" * 40}
+
+    def clone(self, repo, ref="", token=""):
+        d = self._tmp / repo.split("/")[-1]
+        if not d.exists():
+            d.mkdir(parents=True)
+            (d / "policy.toml").write_text(NIGHT_POLICY)
+        return d
+
+
+def _held(policy) -> set:
+    doc = tomllib.loads(policy.read_text())
+    return ({k for k, rule in doc["source"].items() if "freeze" in rule}
+            | {f"extra.{k}" for k, rule in doc["extra"].items() if "freeze" in rule})
+
+
+@pytest.fixture
+def night(tmp_path, monkeypatch):
+    """`night(moved, ...)`: the real `stage_prove` on a red candidate, then the hold recovery
+    writes. Returns the context and the policy keys held."""
+    from bot import cli
+    monkeypatch.setattr(cli, "git", lambda *a, **k: " M policy.toml" if a[0] == "status" else "")
+
+    def run(moved, *, red, lane=None, slow=b"", runs=None):
+        ctx = _NightCtx(tmp_path, _NightGh(red, lane or _junit(), slow, runs or {}), moved)
+        with pytest.raises(cli.Stop, match="not proven"):
+            cli.stage_prove(ctx)
+        cli._auto_freeze(ctx, 5, ctx.att)
+        return ctx, _held(ctx.clone("makrohard/lhpc-release-bot") / "policy.toml")
+    return run
+
+
+def _real(name: str) -> bytes:
+    import pathlib
+    return (pathlib.Path(__file__).parent / name).read_bytes()
+
+
+@pytest.mark.parametrize("junit, moved, held", [
+    ("junit_lane_meshcore_start.xml", {"src/openhop-repeater", "src/meshcore-cli", LIBRARIES},
+     MESHCORE),
+    ("junit_lane_cut_page.xml", {"src/MeshCom-Firmware", "src/openhop-core", LIBRARIES},
+     MESHCORE | {"src/MeshCom-Firmware"}),
+], ids=["marked-lane-cases", "unmarked-lane-case"])
+def test_a_stack_break_that_also_turns_ci_red_is_held_and_retried(night, junit, moved, held):
+    """The lane's reports of two real runs, each with LHPC's `meshcore-host` job red beside it."""
+    ctx, got = night(moved, red={"meshcore-host": "failure", "release-verify": "failure"},
+                     lane=_real(junit))
+    assert got == held
+    stacks = sorted(s for s, paths in NIGHT_STACKS.items() if held & set(paths))
+    assert [i["title"] for i in ctx.gh.open_issues("", af.LABEL)] == [af.incident_title(stacks)]
+    assert [d["retry_of"] for d in ctx.gh.dispatched] == ["100"]
+
+
+LANE = {"release-verify": "failure"}
+OUTAGE = "EXTERNAL-UNAVAILABLE what=binary:meshcom"
+ALL_MOVED = [p for paths in NIGHT_STACKS.values() for p in paths] + [LIBRARIES]
+
+
+@pytest.mark.parametrize("held, red, over", [
+    (MESHCORE, {"meshcore-host": "failure"}, {}),
+    ({"src/meshtastic-python"}, {"rfdecode-meshtastic": "failure"}, {}),
+    ({"src/reticulum"}, {"rfdecode-reticulum": "failure"}, {}),
+    ({"src/loraham-kiss-tnc"}, LANE,
+     {"lane": _junit(test_release_kiss=_marked("kiss"), test_release_identity="rc 1")}),
+    ({"src/loraham-kiss-tnc"}, LANE, {"lane": _junit(test_release_meshcom=_marked("kiss"))}),
+    ({"src/loraham-kiss-tnc"}, LANE,
+     {"lane": _junit(test_release_kiss=_marked("kiss")), "runs": {5: {"timed_out": True}}}),
+    ({"src/loraham-kiss-tnc"}, LANE,
+     {"lane": _junit(test_release_kiss=_marked("kiss"), test_release_meshcom=OUTAGE)}),
+    ({"src/loraham-kiss-tnc"}, {**LANE, "slow-build": "failure"},
+     {"lane": _junit(test_release_kiss=_marked("kiss")), "slow": GitHubError("410: expired")}),
+    ({"src/meshtastic-python"}, {"slow-build": "failure"},
+     {"slow": _junit(**{"test_slow_build_stack[meshtastic]": "over budget"})}),
+    (MESHCORE, LANE, {"lane": _junit(test_release_meshcore_chat_repeater="no page")}),
+], ids=["meshcore-host", "rfdecode-meshtastic", "rfdecode-reticulum", "marked-beside-unnamed",
+        "marked-in-another-stacks-case",
+        "ci-timed-out", "marked-beside-an-outage", "marked-beside-a-lost-report",
+        "slow-build-case", "unmarked-case"])
+def test_a_red_names_its_stack(night, held, red, over):
+    """Every input moved, so a red read as another stack's, or as the libraries', is seen."""
+    assert night(ALL_MOVED, red=red, **over)[1] == held
+
+
+@pytest.mark.parametrize("red, over", [
+    ({"test (3.12)": "failure"}, {}),
+    ({"guards": "failure"}, {}),
+    ({"testlab": "failure"}, {}),
+    (LANE, {"lane": _junit(test_release_meshtastic_daemon="no node")}),
+    (LANE, {"lane": _junit(test_release_meshcom="no page")}),
+    ({"testlab": "failure", "release-verify": "cancelled"},
+     {"lane": _junit(test_release_kiss=_marked("kiss"))}),
+], ids=["unit-tests", "guards", "testlab", "daemon-leg", "a-stack-that-did-not-move",
+        "cancelled-lane-job"])
+def test_a_measured_red_that_names_no_moved_stack_holds_the_moved_libraries(night, red, over):
+    moved = [p for p in ALL_MOVED if p != "src/MeshCom-Firmware"]
+    assert night(moved, red=red, **over)[1] == {LIBRARIES}
+
+
+@pytest.mark.parametrize("moved, red, over", [
+    (ALL_MOVED, LANE, {"lane": _junit(test_release_kiss=_marked("kiss")),
+                       "runs": {6: {"conclusion": "cancelled"}}}),
+    (ALL_MOVED, LANE, {"lane": _junit(test_release_kiss=_marked("kiss")),
+                       "runs": {6: {"timed_out": True}}}),
+    (ALL_MOVED, LANE, {"lane": _junit(test_release_kiss=_marked("kiss")),
+                       "runs": {6: {"run_attempt": 2}}}),
+    (ALL_MOVED, {"meshcore-host": "failure"}, {"runs": {5: {"head_sha": "d" * 40}}}),
+    (ALL_MOVED, {"meshcore-host": "cancelled"}, {}),
+    (ALL_MOVED, LANE, {"lane": _junit(test_release_meshcom=OUTAGE)}),
+    (ALL_MOVED, LANE, {"lane": b"<not xml"}),
+    (ALL_MOVED, LANE, {"lane": b'<testsuite><testcase name="test_release_kiss"><system-out>'
+                               b'STACK-REGRESSION stack=kiss phase=start</system-out></testcase>'
+                               b'<testcase name="test_release_meshcom"><skipped message="STACK-'
+                               b'REGRESSION stack=meshcom phase=start"/></testcase></testsuite>'}),
+    (ALL_MOVED, {"pin-validation": "failure"}, {}),
+    (["src/reticulum"], LANE, {"lane": _junit(test_release_kiss=_marked("kiss"))}),
+    (["src/meshtastic-python"], LANE,
+     {"lane": _junit(test_release_meshtastic_daemon=_marked("meshtastic"))}),
+], ids=["cancelled-run", "timed-out-run", "another-attempt", "another-commit", "cancelled-job",
+        "typed-download", "unreadable-junit", "a-marker-outside-a-failure", "pin-validation",
+        "a-stack-without-an-update", "daemon-leg"])
+def test_a_red_that_measured_no_moved_input_holds_nothing(night, moved, red, over):
+    ctx, held = night(moved, red=red, **over)
+    assert held == set()
+    assert ctx.gh.dispatched == [] and ctx.gh.open_issues("", af.LABEL) == []
 
 
 # ------------------------------------------------------------------ resume, and the one child
@@ -566,25 +776,9 @@ def test_only_a_claim_the_bot_wrote_counts(body, user, claim):
 
 # ------------------------------------------------------------------ a red builder is not a fault
 
-class _BuildGh:
-    def __init__(self, member=b""):
-        self.member = member
-        self.asked = []
-
-    def artifact_member(self, repo, run_id, name, suffix, attempt=1):
-        self.asked.append((name, suffix))
-        return self.member
-
-
-def _bctx(member=b""):
-    class C:
-        summaries = []
-
-        def summary(self, text):
-            pass
-    c = C()
-    c.gh = _BuildGh(member)
-    return c
+def _bctx():
+    from types import SimpleNamespace
+    return SimpleNamespace(summary=lambda text: None)
 
 
 CANDIDATE = "c" * 40
@@ -601,26 +795,14 @@ def _batt(attempt=1, candidate=CANDIDATE):
 BIN_REPO = "makrohard/lhpc-binaries"
 
 
-def _evidence(stack="meshtastic", run="7", attempt="1", commit=CANDIDATE):
-    """The bytes `build_stack` actually writes, in the builder, on an owned failure."""
-    return (f"STACK-REGRESSION stack={stack} phase=build\n"
-            f"builder-run: {run}\n"
-            f"builder-attempt: {attempt}\n"
-            f"lhpc-commit: {commit}\n").encode()
-
-
-MARKED = _evidence()
-
-
 # The execution GitHub returns for the run this attempt dispatched.
 DISPATCHED_RUN = {"conclusion": "failure", "workflow_id": 9, "run_attempt": 1,
                   "head_sha": CANDIDATE}
 
 
-def test_a_builder_that_blamed_the_recipe_attributes():
+def test_a_red_builder_names_its_stack():
     from bot.cli import _builder_regression
-    got = _builder_regression(_bctx(MARKED), "meshtastic", 7, DISPATCHED_RUN, _batt())
-    assert got == ["meshtastic"]
+    assert _builder_regression(_bctx(), "meshtastic", DISPATCHED_RUN, _batt()) == ["meshtastic"]
 
 
 @pytest.mark.parametrize("field,value,why", [
@@ -629,56 +811,17 @@ def test_a_builder_that_blamed_the_recipe_attributes():
     ("head_sha", "d" * 40, "a builder built from something else"),
 ])
 def test_evidence_from_a_different_execution_of_that_run_attributes_nothing(field, value, why):
-    """Unchanged, valid marker bytes — only the execution GitHub reports differs. Evidence an
-    EARLIER execution wrote must not establish what a later red one proved."""
+    """Only the execution GitHub reports differs from the one that was dispatched."""
     from bot.cli import _builder_regression
     run = dict(DISPATCHED_RUN, **{field: value})
-    assert _builder_regression(_bctx(MARKED), "meshtastic", 7, run, _batt()) == [], why
-
-
-def test_a_red_builder_with_no_marker_attributes_nothing():
-    """A runner that died, a registry that was unreachable, a disk that filled. None of these is
-    an upstream fault, and none of them writes the marker."""
-    from bot.cli import _builder_regression
-    assert _builder_regression(_bctx(b""), "meshtastic", 7,
-                               {"conclusion": "failure"}, _batt()) == []
+    assert _builder_regression(_bctx(), "meshtastic", run, _batt()) == [], why
 
 
 def test_a_cancelled_or_timed_out_builder_attributes_nothing():
     from bot.cli import _builder_regression
-    for run in ({"conclusion": "cancelled"}, {"conclusion": None, "timed_out": True}):
-        assert _builder_regression(_bctx(MARKED), "meshtastic", 7, run, _batt()) == []
-
-
-def test_a_builder_that_blamed_another_stack_attributes_nothing():
-    """It may only blame what it was dispatched to build; anything else is a builder that has
-    lost track of what it was doing."""
-    from bot.cli import _builder_regression
-    assert _builder_regression(_bctx(_evidence(stack="meshcom")), "meshtastic", 7,
-                               {"conclusion": "failure"}, _batt()) == []
-
-
-def test_the_consumer_asks_for_the_visible_filename_the_builder_writes():
-    """`upload-artifact` drops dotfiles by default, so evidence named `.regression` would be
-    written, uploaded into nothing, and never read again."""
-    from bot.cli import _builder_regression
-    ctx = _bctx(MARKED)
-    _builder_regression(ctx, "meshtastic", 7, {"conclusion": "failure"}, _batt())
-    assert ctx.gh.asked == [("out-meshtastic-7", "meshtastic.regression")]
-
-
-@pytest.mark.parametrize("evidence,why", [
-    (_evidence(run="999"), "evidence from a different builder run"),
-    (_evidence(attempt="3"), "evidence from a different attempt of this run"),
-    (_evidence(commit="d" * 40), "evidence for a different controller candidate"),
-    (b"STACK-REGRESSION stack=meshtastic phase=build\n", "a bare marker binding nothing"),
-])
-def test_evidence_that_does_not_answer_for_this_execution_attributes_nothing(evidence, why):
-    """A marker alone only says "some meshtastic build broke once". Holding an upstream pin on
-    that is exactly the unbound-evidence mistake the prove stage exists to prevent."""
-    from bot.cli import _builder_regression
-    assert _builder_regression(_bctx(evidence), "meshtastic", 7,
-                               {"conclusion": "failure"}, _batt()) == [], why
+    for over in ({"conclusion": "cancelled"}, {"conclusion": None, "timed_out": True}):
+        assert _builder_regression(_bctx(), "meshtastic", {**DISPATCHED_RUN, **over},
+                                   _batt()) == []
 
 
 # ------------------------------------------- from the builder's own failure to the hold
@@ -697,11 +840,11 @@ BUILD_POLICY_TEXT = '[source."src/meshtastic-firmware"]\ntrack = "release"\n'
 
 
 class _RedBuilderGh(FakeGh):
-    """A binary builder that fails and blames the recipe, plus the reads `stage_build` makes."""
+    """A binary builder that fails, plus the reads `stage_build` makes."""
 
-    def __init__(self, marker):
+    def __init__(self, over=None):
         super().__init__()
-        self.marker = marker
+        self.over = over or {}
 
     def release_asset(self, repo, tag, name):
         return b'{"schema": 2, "stacks": {}}'
@@ -713,11 +856,10 @@ class _RedBuilderGh(FakeGh):
         # The execution this attempt dispatched: the same workflow, attempt and builder head
         # that `record_run` filed for it.
         return {"conclusion": "failure", "workflow_id": 9, "run_attempt": 1,
-                "head_sha": "c" * 40, "html_url": "https://example.invalid/build/777"}
+                "head_sha": "c" * 40, "html_url": "https://example.invalid/build/777", **self.over}
 
     def artifact_member(self, repo, run_id, name, suffix, attempt=1):
-        # The VISIBLE name the builder writes; a dotfile would never have survived the upload.
-        return self.marker if suffix.endswith(".regression") else b""
+        return b""
 
     def failing_jobs(self, repo, run_id, attempt, lines=20):
         return [("build", f"https://example.invalid/job/{run_id}", "ERROR: firmware compile failed")]
@@ -732,9 +874,9 @@ class _BuildCtx(FakeCtx):
     retry_of = ""
     retry_incident = ""
 
-    def __init__(self, tmp_path, marker, att=None):
+    def __init__(self, tmp_path, over=None, att=None):
         super().__init__(tmp_path)
-        self.gh = self.bot_gh = _RedBuilderGh(marker)
+        self.gh = self.bot_gh = _RedBuilderGh(over)
         self.att = att or _att(state="mutated", regression=[], evidence="",
                                moved_keys=["src/meshtastic-firmware"])
 
@@ -752,7 +894,7 @@ class _BuildCtx(FakeCtx):
         return d
 
 
-def _build_then_recover(tmp_path, monkeypatch, marker):
+def _build_then_recover(tmp_path, monkeypatch, over=None):
     """Run the real `stage_build` against a red builder, then hand the record it left to the
     recovery path — the two stages are separate JOBS, so the attempt record is the only thing
     that carries the builder's verdict between them."""
@@ -769,21 +911,16 @@ def _build_then_recover(tmp_path, monkeypatch, marker):
         return " M policy.toml" if a and a[0] == "status" else ""
 
     monkeypatch.setattr(cli, "git", fake_git)
-    ctx = _BuildCtx(tmp_path, marker)
+    ctx = _BuildCtx(tmp_path, over)
     with _pytest.raises(cli.Stop):
         cli.stage_build(ctx)
     cli._auto_freeze(ctx, 5, ctx.att)
     return ctx, calls
 
 
-def test_a_builder_that_blamed_the_recipe_becomes_a_hold_in_recovery(tmp_path, monkeypatch):
-    """The builder's attribution is stored on the attempt and becomes
-    a hold when `_auto_freeze` runs. The test checks the named stack
-    is frozen, not the marker parser."""
-    # Bound to the run stage_build actually dispatches in this harness, and to the candidate on
-    # the attempt record — evidence that answers for some other execution is refused, which is
-    # its own case above.
-    ctx, calls = _build_then_recover(tmp_path, monkeypatch, _evidence(run="777"))
+def test_a_red_pi_build_becomes_a_hold_in_recovery(tmp_path, monkeypatch):
+    """The build's red is stored on the attempt and becomes a hold when `_auto_freeze` runs."""
+    ctx, calls = _build_then_recover(tmp_path, monkeypatch)
     assert ctx.att.regression == ["meshtastic"]
     assert "meshtastic" in ctx.att.evidence and "777" in ctx.att.evidence
     assert ctx.att.frozen == ["src/meshtastic-firmware"]
@@ -792,10 +929,9 @@ def test_a_builder_that_blamed_the_recipe_becomes_a_hold_in_recovery(tmp_path, m
     assert any(a[0] == "commit" for a in calls) and any(a[0] == "push" for a in calls)
 
 
-def test_a_red_builder_without_the_marker_holds_nothing_in_recovery(tmp_path, monkeypatch):
-    """The same crossing with the same red builder and no marker: an unclassified failure gets an
-    ordinary report, never a hold — a runner that died must not freeze an upstream pin."""
-    ctx, calls = _build_then_recover(tmp_path, monkeypatch, b"")
+def test_a_red_build_this_attempt_did_not_start_holds_nothing_in_recovery(tmp_path, monkeypatch):
+    """Somebody re-ran the build: GitHub answers with another attempt of the recorded run."""
+    ctx, calls = _build_then_recover(tmp_path, monkeypatch, {"run_attempt": 2})
     assert ctx.att.regression == []
     assert ctx.att.frozen == [] and not ctx.att.incident
     # Recovery never even reached the policy: no clone, no edit, no commit.
@@ -861,7 +997,7 @@ def test_a_rehearsal_that_would_republish_a_binary_stops_before_dispatching(tmp_
     att = _att(base_ref="rehearsal/auto-freeze")
     assert att.rehearsal
     with pytest.raises(cli.Stop) as stop:
-        cli.stage_build(_BuildCtx(tmp_path, MARKED, att=att))
+        cli.stage_build(_BuildCtx(tmp_path, att=att))
     assert "planned from" in str(stop.value.observed)
 
 
@@ -869,7 +1005,7 @@ def test_the_release_stage_refuses_a_rehearsal_on_the_record(tmp_path, monkeypat
     """Not on a main-moved comparison — that check passes when the rehearsal ref IS main."""
     from bot import cli
     att = _att(base_ref="rehearsal/auto-freeze", state="mutated")
-    ctx = _BuildCtx(tmp_path, b"", att=att)
+    ctx = _BuildCtx(tmp_path, att=att)
     with pytest.raises(cli.Stop) as stop:
         cli.stage_release(ctx)
     assert "publishes nothing" in str(stop.value.next_action)
@@ -889,44 +1025,6 @@ def test_only_a_rehearsal_that_would_publish_is_refused_at_the_plan(ref, need, r
 
 
 # ------------------------------- the obligation, across its whole lifetime
-
-class _IssueStore:
-    """Issue STATE, because that is what the lookup actually reads. A record whose issue was
-    closed is invisible to `open_attempts`, however unresolved its body says it is."""
-
-    def __init__(self):
-        self.issues = {}          # number -> {"state", "body", "labels", "title"}
-        self.by_issue = {}        # number -> [comment body]
-        self.next = 40
-        self.dispatched = []
-
-    # -- the GitHub surface the bot uses --------------------------------------------------
-    def create_issue(self, repo, title, body, labels):
-        self.next += 1
-        self.issues[self.next] = {"state": "open", "body": body, "labels": list(labels),
-                                  "title": title}
-        return {"number": self.next}
-
-    def update_issue(self, repo, number, **fields):
-        self.issues[number].update(fields)
-        return {}
-
-    def open_issues(self, repo, label):
-        return [{"number": n, "title": i["title"], "body": i["body"]}
-                for n, i in self.issues.items()
-                if i["state"] == "open" and label in i["labels"]]
-
-    def comment(self, repo, number, body):
-        self.by_issue.setdefault(number, []).append(body)
-        return {}
-
-    def comments(self, repo, number):
-        return [{"body": b, "user": {"login": "github-actions[bot]"}} for b in self.by_issue.get(number, [])]
-
-    def dispatch(self, repo, workflow, ref, inputs=None):
-        self.dispatched.append(inputs or {})
-        return 777
-
 
 def test_a_hold_that_owes_a_retry_keeps_the_attempt_findable():
     """`open_attempts` reads OPEN issues, so an attempt that still owes a retry stays open:
@@ -972,7 +1070,7 @@ def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatc
     number = store.create_issue(cli.BOT, f"attempt {att.run_id}", att.to_body(),
                                 [cli.LABEL])["number"]
 
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.bot_gh = store
 
     found = cli.Ctx.open_attempts(ctx)
@@ -1012,7 +1110,7 @@ def test_recovery_leaves_an_attempt_open_while_it_still_owes_a_retry(tmp_path, m
     class _Ctx(_BuildCtx):
         run_id = "100"
         def __init__(self, tmp_path):
-            super().__init__(tmp_path, b"", att=att)
+            super().__init__(tmp_path, att=att)
             self.gh = _Gh(b"")
             self.bot_gh = store
         def find_attempt(self, wanted=""):
@@ -1095,7 +1193,7 @@ def test_a_lost_dispatch_reply_does_not_invent_a_child(tmp_path, monkeypatch):
     decide — it reads the incident. With no claim there, the attempt still owes its retry, and
     the next recovery may send one."""
     from bot import cli
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     # The freeze_ctx fixture's manifest and policy: meshcore, whose inputs this bot may hold.
     ctx.gh.file_at = lambda repo, path, sha: MANIFEST
     ctx.clone = lambda repo, ref="", token="": _policy_dir(tmp_path)
@@ -1137,7 +1235,7 @@ class _ChildCtx(_BuildCtx):
     """A child run, with the parent's issue state as its only source of truth about the parent."""
 
     def __init__(self, tmp_path, store, *, run_id="200", retry_of="100"):
-        super().__init__(tmp_path, b"")
+        super().__init__(tmp_path)
         self.bot_gh = store
         self.run_id = run_id
         self.retry_of = retry_of
@@ -1275,13 +1373,12 @@ def test_an_unrecorded_execution_field_refuses_rather_than_passes():
     from bot.attempt import Attempt
     from bot.cli import _builder_regression
     att = Attempt(run_id="1", candidate_sha=CANDIDATE)
-    # The record binds the attempt (so the marker checks all pass) but never recorded the
-    # workflow or the builder head. GitHub returns a run missing exactly those fields, so both
-    # sides are absent and compare EQUAL — without the explicit refusal this evidence is accepted
-    # on a record that ties it to nothing.
+    # The record never got the workflow or the builder head. GitHub returns a run missing exactly
+    # those fields, so both sides are absent and compare EQUAL — without the explicit refusal
+    # this red is accepted on a record that ties it to nothing.
     att.runs["binary:meshtastic"] = {"repo": BIN_REPO, "id": 7, "attempt": 1}
     blind = {"conclusion": "failure", "run_attempt": 1}
-    assert _builder_regression(_bctx(MARKED), "meshtastic", 7, blind, att) == []
+    assert _builder_regression(_bctx(), "meshtastic", blind, att) == []
 
 
 def test_the_frozen_only_branch_is_actually_driven(tmp_path, monkeypatch):
@@ -1314,7 +1411,7 @@ def test_the_frozen_only_branch_is_actually_driven(tmp_path, monkeypatch):
         def file_at(self, repo, path, sha):
             return CASE_JSON
 
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.gh = _Gh(b"")
     ctx.run_id = "200"
     verdict, proof = cli._verify_baseline(ctx, [], "main")
@@ -1338,7 +1435,7 @@ def test_a_baseline_that_could_not_be_read_is_unproven_not_failed(tmp_path):
         def ref(self, repo, ref):
             return ""                       # the ref cannot be read at all
 
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.gh = _NoRef(b"")
     verdict, proof = cli._verify_baseline(ctx, [], "main")
     assert verdict == "unproven" and proof == {}
@@ -1410,7 +1507,7 @@ def test_evidence_this_bot_could_not_read_is_unproven_not_failed(tmp_path, what,
     able to write a verdict about upstream code.
     """
     from bot import cli
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh(**kwargs)
     verdict, _proof = cli._verify_baseline(ctx, [], "main")
     assert verdict == "unproven", f"{what}: nothing was measured, so nothing may be blamed"
@@ -1420,7 +1517,7 @@ def test_a_required_case_the_lane_reported_red_is_a_measured_failure(tmp_path):
     """The other half, and the reason the distinction is not simply "be cautious everywhere":
     readable evidence naming a red case IS grounds to say the held composition does not pass."""
     from bot import cli
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh(red=("test_release_chat",))
     verdict, proof = cli._verify_baseline(ctx, [], "main")
     assert verdict == "failed" and proof, "a red case is measured, and settles the retry"
@@ -1449,7 +1546,7 @@ class _FinishCtx(_BuildCtx):
     """
 
     def __init__(self, tmp_path, store, attempt_id):
-        super().__init__(tmp_path, b"")
+        super().__init__(tmp_path)
         self.bot_gh = store
         self.run_id = "900"                 # the FINISH run, not the retry
         self.retry_of = ""                  # no retry inputs at all
@@ -1606,7 +1703,7 @@ def _baseline_gh_invalid(*, head_sha=None, conclusion="failure", junit=None, ref
 def test_red_evidence_from_an_untrustworthy_run_is_unproven_not_failed(tmp_path, what, kwargs):
     """Invalid or unreadable evidence takes precedence over a failed lane."""
     from bot import cli
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh_invalid(**kwargs)
     verdict, _proof = cli._verify_baseline(ctx, [], "main")
     assert verdict == "unproven", f"{what}: nothing trustworthy was measured, so nothing may be blamed"
@@ -1616,11 +1713,11 @@ def test_the_controls_still_settle(tmp_path):
     """The other half of precedence: a VALID run whose required case is red is still `failed`,
     and a valid green one is still `passed`. Precedence must not swallow real measurements."""
     from bot import cli
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh_invalid()                       # valid identity, red case
     assert cli._verify_baseline(ctx, [], "main")[0] == "failed"
 
-    ctx2 = _BuildCtx(tmp_path, b"")
+    ctx2 = _BuildCtx(tmp_path)
     ctx2.gh = _baseline_gh_invalid(conclusion="success", red=())
     assert cli._verify_baseline(ctx2, [], "main")[0] == "passed"
 
@@ -1633,7 +1730,7 @@ def test_a_doubly_red_baseline_is_failed_not_unproven(tmp_path):
     only whether the held composition still passes, and it answers that.
     """
     from bot import cli
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh_invalid(also_red=("testlab",))
     verdict, _proof = cli._verify_baseline(ctx, [], "main")
     assert verdict == "failed", "lane red AND an ordinary required job red is a measured failure"
@@ -1642,7 +1739,7 @@ def test_a_doubly_red_baseline_is_failed_not_unproven(tmp_path):
 def test_an_ordinary_job_red_on_its_own_is_still_failed(tmp_path):
     """The lane green, an ordinary job red: nothing to attribute, but something was measured."""
     from bot import cli
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh_invalid(conclusion="success", red=(), also_red=("testlab",))
     assert cli._verify_baseline(ctx, [], "main")[0] == "failed"
 
@@ -1686,12 +1783,12 @@ PTEXT = ('[source."src/openhop-core"]\ntrack = "tip"\n\n'
 
 
 def test_a_build_failure_holds_only_the_inputs_the_candidate_moved():
-    keys, refusal = af.decide(["meshcore"], ["src/openhop-core"], MANIFEST, POLICY,
+    held, refusal = af.decide(["meshcore"], ["src/openhop-core"], MANIFEST, POLICY,
                               moved_only=True)
-    assert (sorted(keys), refusal) == (["src/openhop-core"], "")
+    assert (sorted(held["meshcore"]), refusal) == (["src/openhop-core"], "")
     # The lane's own attribution keeps holding the stack's whole composition (control).
     lane, _ = af.decide(["meshcore"], ["src/openhop-core"], MANIFEST, POLICY)
-    assert sorted(lane) == ["src/meshcore-cli", "src/openhop-core"]
+    assert sorted(lane["meshcore"]) == ["src/meshcore-cli", "src/openhop-core"]
 
 
 def test_an_expiring_hold_is_written_with_its_date_and_renewed_but_a_persons_is_not():
@@ -1778,7 +1875,7 @@ def test_a_failed_build_names_its_failing_job_and_last_lines(tmp_path, monkeypat
     monkeypatch.setenv("BINARY_STACK", "meshtastic")
     monkeypatch.setattr(cli, "MANIFEST", "m.toml")
     monkeypatch.setattr(cli.up, "load_policy", lambda p: BUILD_POLICY)
-    ctx = _BuildCtx(tmp_path, b"")
+    ctx = _BuildCtx(tmp_path)
     with pytest.raises(cli.Stop) as stop:
         cli.stage_build(ctx)
     assert "`build`" in stop.value.detail and "firmware compile failed" in stop.value.detail

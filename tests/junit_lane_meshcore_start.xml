@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="1" tests="19" time="2427.613" timestamp="2026-12-14T23:47:48.960292+00:00" hostname="b5583a4cbad7"><testcase classname="testlab.tests.release.test_release_verify" name="test_release_lane_reports_exactly_the_required_cases" time="0.701" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_every_binary_stack_has_a_binary_compatible_with_the_candidate" time="0.401" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_every_binary_stack_has_a_binary_the_candidate_installs" time="0.353" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_kiss" time="16.940" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_graywolf" time="5.729" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_chat" time="8.450" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_voice_gtk" time="5.879" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_voice_terminal" time="8.891" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcore_chat" time="45.091" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcore_chat_repeater" time="126.272"><failure message="AssertionError: STACK-REGRESSION stack=meshcore phase=start&#10;  starting meshcore failed (rc 1):  start/ensure --radio 868, TXMODE=MANAGED&#10;    [start] meshcore-gps (band -)&#10;    [start] meshcore-node (band 868)&#10;    [start] meshcore-webui (band -)&#10;  &#10;  Next:&#10;    lhpc stack start meshcore@r2 --yes&#10;  [log] meshcore-gps -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-gps-r2.log&#10;[+67 more lines; full report in element text]">env = {'LHPC_CHAIN_HEAVY': '1', 'LHPC_RELEASE_VERIFY': '1', 'DISPLAY': ':99', 'SHELL': '/bin/bash', ...}
+
+    def test_release_meshcore_chat_repeater(env):
+        """The repeater hosting the companion: the dashboard, the companion and the chat Web UI on
+        that hosted companion all answer."""
+        _meshcore_mode(env, "chat+repeater")
+&gt;       _start(env, "meshcore", timeout=900)
+
+testlab/tests/release/test_release_verify.py:344: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+env = {'LHPC_CHAIN_HEAVY': '1', 'LHPC_RELEASE_VERIFY': '1', 'DISPLAY': ':99', 'SHELL': '/bin/bash', ...}
+stack = 'meshcore', timeout = 900, attribute = True
+
+    def _start(env, stack: str, timeout: float = 600.0, *, attribute: bool = True):
+        """Start the stack this case is about.
+    
+        `attribute=False` is for a start that is NOT this case's own stack — the lab's fake daemon
+        — so its failure carries no `stack_regression` marker and can never freeze the wrong thing.
+        """
+        mark = f"{stack_regression(stack, 'start')}\n" if attribute else ""
+        since = time.time()                      # wallclock: a timestamp for the start-log mtime filter, no wait
+        r = run_lhpc(env, "stack", "start", named(env, stack), "--yes", timeout=timeout)
+&gt;       assert r.returncode == 0, (f"{mark}starting {stack} failed (rc {r.returncode}): "
+                                   f"{r.stdout[-2000:]}\n{r.stderr[-800:]}{start_log_tails(env, since)}")
+E       AssertionError: STACK-REGRESSION stack=meshcore phase=start
+E         starting meshcore failed (rc 1):  start/ensure --radio 868, TXMODE=MANAGED
+E           [start] meshcore-gps (band -)
+E           [start] meshcore-node (band 868)
+E           [start] meshcore-webui (band -)
+E         
+E         Next:
+E           lhpc stack start meshcore@r2 --yes
+E         [log] meshcore-gps -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-gps-r2.log
+E         [log] meshcore-node -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-node-r2.log
+E         ERR   Run FAILED for 'meshcore': meshcore-node, meshcore-webui did not start/verify.
+E           [ok] start daemon r2 --radio 868
+E           [warn] 868: sent, but the daemon did not report MODE back (or the read-back was oversized/malformed)
+E           [ok] 868: FREQ=869.618 sent
+E           [ok] 868: SF=8 sent
+E           [ok] 868: BW=62.5 sent
+E           [ok] 868: CR=8 sent
+E           [ok] 868: CRC=1 sent
+E           [ok] 868: LDRO=AUTO sent
+E           [ok] 868: PREAMBLE=16 sent
+E           [ok] 868: SYNC=0x12 sent
+E           [ok] 868: POWER=14 sent
+E           [ok] 868: TXMODE already MANAGED
+E           [ok] 868: TXQUEUE=1 confirmed by the daemon (TXQUEUE=1)
+E           [ok] 868: CADMONITOR=0 confirmed by the daemon (CADMONITOR=0)
+E           [ok] 868: CADRSSI=-90 confirmed by the daemon (CADRSSI=-90)
+E           [ok] 868: SET CADWAIT=1500ms confirmed by readback
+E           [ok] 868: SET CADIDLE=250ms confirmed by readback
+E           [ok] 868: CADTXAFTERTIMEOUT=0 confirmed by the daemon (CADTXAFTERTIMEOUT=0)
+E           [log] meshcore-gps -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-gps-r2.log
+E           [verified] meshcore-gps: started; position source live (4 sentences)
+E           [log] meshcore-node -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-node-r2.log
+E           [unverified] meshcore-node: ready endpoint(s) never came up (127.0.0.1:5133: absent (family=ipv4); 127.0.0.1:8133: absent (family=ipv4)); cleanup: stopped
+E           [blocked] meshcore-webui: depends on meshcore-node, which did not start — not started
+E           [rollback] [stopped] meshcore-gps: pid 6715: stopped
+E           [rollback] [stopped] loraham-daemon: pid 6714: stopped
+E         
+E         Next:
+E           lhpc status meshcore
+E           lhpc logs meshcore
+E           lhpc stack stop meshcore@r2
+E         
+E         
+E         --- /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-loraham-daemon-868-r2.log (tail) ---
+E         testlab fake loraham_daemon: band 868, sockets in /tmp
+E         testlab fake loraham_daemon: band 868, sockets in /tmp
+E         
+E         --- /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-gps-r2.log (tail) ---
+E         [gps-bridge] serving position feed on /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/state/r2/gps/meshcore/position.sock
+E         [gps-bridge] serving meshcore via posjson from source=gpsd
+E         [gps-bridge] stopped (364 bytes out)
+E         [gps-bridge] serving position feed on /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/state/r2/gps/meshcore/position.sock
+E         [gps-bridge] serving meshcore via posjson from source=gpsd
+E         [gps-bridge] stopped (6396 bytes out)
+E         
+E         --- /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-node-r2.log (tail) ---
+E         127.0.0.1:5133)
+E         2026-12-14 23:49:14,577 INFO meshcore-host.gps: Live position acquired; advert location enabled
+E         2026-12-14 23:49:14,578 INFO LoRaHAMRadio: LoRaHAM CADWAIT=1500 ms
+E         2026-12-14 23:49:14,578 INFO LoRaHAMRadio: LoRaHAM daemon sockets connected (tx_ready=True)
+E         2026-12-14 23:49:16,106 INFO CompanionFrameServer: Companion client connected (port=5133)
+E         2026-12-14 23:49:16,500 INFO CompanionFrameServer: Companion already has a client; evicting previous connection (port=5133)
+E         2026-12-14 23:49:16,500 INFO CompanionFrameServer: Companion client connected (port=5133)
+E         2026-12-14 23:49:16,500 INFO CompanionFrameServer: Companion client disconnected (port=5133): empty_read
+E         2026-12-14 23:49:17,501 INFO CompanionFrameServer: Companion client connected (port=5133)
+E         2026-12-14 23:49:19,749 INFO CompanionFrameServer: Companion client disconnected (port=5133): empty_read
+E         2026-12-14 23:49:19,798 INFO meshcore-host: Stopping MeshCore host
+E         2026-12-14 23:49:19,798 INFO CompanionFrameServer: Companion frame server stopped (port=5133)
+E         2026-12-14 23:49:19,798 INFO meshcore-host.gps: Live position removed (shutdown)
+E         2026-12-14 23:49:19,799 INFO MeshNode: Node stopped
+E         2026-12-14 23:49:19,799 INFO CompanionRadio: CompanionRadio stopped
+E         2026-12-14 23:49:19,801 INFO meshcore-host: MeshCore host stopped
+E         2026-12-14 23:49:24,486 ERROR meshcore-host.repeater: Configuration error: this openHop version is not supported by this LHPC (missing repeater.handler_helpers.text.MeshCLI); use the pinned source
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/tmp/venv/bin/lhpc', 'stack', 'start', 'meshcore@r2', '--yes'], returncode=1, stdout="OK    Ru... pid 6714: stopped\n\nNext:\n  lhpc status meshcore\n  lhpc logs meshcore\n  lhpc stack stop meshcore@r2\n", stderr='').returncode
+
+testlab/tests/release/test_release_verify.py:177: AssertionError</failure></testcase><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcore_repeater" time="126.488"><failure message="AssertionError: STACK-REGRESSION stack=meshcore phase=start&#10;  starting meshcore failed (rc 1): OK    Run plan for 'meshcore@r2': 3 component(s) in order.&#10;    [daemon] start/ensure --radio 868, TXMODE=MANAGED&#10;    [start] meshcore-gps (band -)&#10;    [start] meshcore-node (band 868)&#10;  &#10;  Next:&#10;    lhpc stack start meshcore@r2 --yes&#10;  [log] meshcore-gps -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-gps-r2.log&#10;[+68 more lines; full report in element text]">env = {'LHPC_CHAIN_HEAVY': '1', 'LHPC_RELEASE_VERIFY': '1', 'DISPLAY': ':99', 'SHELL': '/bin/bash', ...}
+
+    def test_release_meshcore_repeater(env):
+        """Repeater only: the dashboard answers, and NO companion is hosted.
+    
+        The absence is the point of the mode. Asserting only the dashboard would pass just as well
+        if the mode setting had been ignored and a companion were running beside it.
+        """
+        _meshcore_mode(env, "repeater")
+&gt;       _start(env, "meshcore", timeout=900)
+
+testlab/tests/release/test_release_verify.py:361: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+env = {'LHPC_CHAIN_HEAVY': '1', 'LHPC_RELEASE_VERIFY': '1', 'DISPLAY': ':99', 'SHELL': '/bin/bash', ...}
+stack = 'meshcore', timeout = 900, attribute = True
+
+    def _start(env, stack: str, timeout: float = 600.0, *, attribute: bool = True):
+        """Start the stack this case is about.
+    
+        `attribute=False` is for a start that is NOT this case's own stack — the lab's fake daemon
+        — so its failure carries no `stack_regression` marker and can never freeze the wrong thing.
+        """
+        mark = f"{stack_regression(stack, 'start')}\n" if attribute else ""
+        since = time.time()                      # wallclock: a timestamp for the start-log mtime filter, no wait
+        r = run_lhpc(env, "stack", "start", named(env, stack), "--yes", timeout=timeout)
+&gt;       assert r.returncode == 0, (f"{mark}starting {stack} failed (rc {r.returncode}): "
+                                   f"{r.stdout[-2000:]}\n{r.stderr[-800:]}{start_log_tails(env, since)}")
+E       AssertionError: STACK-REGRESSION stack=meshcore phase=start
+E         starting meshcore failed (rc 1): OK    Run plan for 'meshcore@r2': 3 component(s) in order.
+E           [daemon] start/ensure --radio 868, TXMODE=MANAGED
+E           [start] meshcore-gps (band -)
+E           [start] meshcore-node (band 868)
+E         
+E         Next:
+E           lhpc stack start meshcore@r2 --yes
+E         [log] meshcore-gps -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-gps-r2.log
+E         [log] meshcore-node -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-node-r2.log
+E         ERR   Run FAILED for 'meshcore': meshcore-node did not start/verify.
+E           [ok] start daemon r2 --radio 868
+E           [warn] 868: sent, but the daemon did not report MODE back (or the read-back was oversized/malformed)
+E           [ok] 868: FREQ=869.618 sent
+E           [ok] 868: SF=8 sent
+E           [ok] 868: BW=62.5 sent
+E           [ok] 868: CR=8 sent
+E           [ok] 868: CRC=1 sent
+E           [ok] 868: LDRO=AUTO sent
+E           [ok] 868: PREAMBLE=16 sent
+E           [ok] 868: SYNC=0x12 sent
+E           [ok] 868: POWER=14 sent
+E           [ok] 868: TXMODE already MANAGED
+E           [ok] 868: TXQUEUE=1 confirmed by the daemon (TXQUEUE=1)
+E           [ok] 868: CADMONITOR=0 confirmed by the daemon (CADMONITOR=0)
+E           [ok] 868: CADRSSI=-90 confirmed by the daemon (CADRSSI=-90)
+E           [ok] 868: SET CADWAIT=1500ms confirmed by readback
+E           [ok] 868: SET CADIDLE=250ms confirmed by readback
+E           [ok] 868: CADTXAFTERTIMEOUT=0 confirmed by the daemon (CADTXAFTERTIMEOUT=0)
+E           [log] meshcore-gps -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-gps-r2.log
+E           [verified] meshcore-gps: started; position source live (4 sentences)
+E           [log] meshcore-node -&gt; tail -f /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-node-r2.log
+E           [unverified] meshcore-node: ready endpoint(s) never came up (127.0.0.1:8133: absent (family=ipv4)); cleanup: stopped
+E           [rollback] [stopped] meshcore-gps: pid 7477: stopped
+E           [rollback] [stopped] loraham-daemon: pid 7476: stopped
+E         
+E         Next:
+E           lhpc status meshcore
+E           lhpc logs meshcore
+E           lhpc stack stop meshcore@r2
+E         
+E         
+E         --- /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-loraham-daemon-868-r2.log (tail) ---
+E         testlab fake loraham_daemon: band 868, sockets in /tmp
+E         testlab fake loraham_daemon: band 868, sockets in /tmp
+E         testlab fake loraham_daemon: band 868, sockets in /tmp
+E         
+E         --- /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-gps-r2.log (tail) ---
+E         [gps-bridge] serving position feed on /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/state/r2/gps/meshcore/position.sock
+E         [gps-bridge] serving meshcore via posjson from source=gpsd
+E         [gps-bridge] stopped (364 bytes out)
+E         [gps-bridge] serving position feed on /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/state/r2/gps/meshcore/position.sock
+E         [gps-bridge] serving meshcore via posjson from source=gpsd
+E         [gps-bridge] stopped (6396 bytes out)
+E         [gps-bridge] serving position feed on /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/state/r2/gps/meshcore/position.sock
+E         [gps-bridge] serving meshcore via posjson from source=gpsd
+E         [gps-bridge] stopped (6396 bytes out)
+E         
+E         --- /tmp/pytest-of-lhpclab/pytest-0/release0/runtime/logs/start-meshcore-node-r2.log (tail) ---
+E         4,578 INFO LoRaHAMRadio: LoRaHAM daemon sockets connected (tx_ready=True)
+E         2026-12-14 23:49:16,106 INFO CompanionFrameServer: Companion client connected (port=5133)
+E         2026-12-14 23:49:16,500 INFO CompanionFrameServer: Companion already has a client; evicting previous connection (port=5133)
+E         2026-12-14 23:49:16,500 INFO CompanionFrameServer: Companion client connected (port=5133)
+E         2026-12-14 23:49:16,500 INFO CompanionFrameServer: Companion client disconnected (port=5133): empty_read
+E         2026-12-14 23:49:17,501 INFO CompanionFrameServer: Companion client connected (port=5133)
+E         2026-12-14 23:49:19,749 INFO CompanionFrameServer: Companion client disconnected (port=5133): empty_read
+E         2026-12-14 23:49:19,798 INFO meshcore-host: Stopping MeshCore host
+E         2026-12-14 23:49:19,798 INFO CompanionFrameServer: Companion frame server stopped (port=5133)
+E         2026-12-14 23:49:19,798 INFO meshcore-host.gps: Live position removed (shutdown)
+E         2026-12-14 23:49:19,799 INFO MeshNode: Node stopped
+E         2026-12-14 23:49:19,799 INFO CompanionRadio: CompanionRadio stopped
+E         2026-12-14 23:49:19,801 INFO meshcore-host: MeshCore host stopped
+E         2026-12-14 23:49:24,486 ERROR meshcore-host.repeater: Configuration error: this openHop version is not supported by this LHPC (missing repeater.handler_helpers.text.MeshCLI); use the pinned source
+E         2026-12-14 23:51:30,996 ERROR meshcore-host.repeater: Configuration error: this openHop version is not supported by this LHPC (missing repeater.handler_helpers.text.MeshCLI); use the pinned source
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/tmp/venv/bin/lhpc', 'stack', 'start', 'meshcore@r2', '--yes'], returncode=1, stdout="OK    Ru... pid 7476: stopped\n\nNext:\n  lhpc status meshcore\n  lhpc logs meshcore\n  lhpc stack stop meshcore@r2\n", stderr='').returncode
+
+testlab/tests/release/test_release_verify.py:177: AssertionError</failure></testcase><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcore_cli" time="12.073" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_reticulum" time="83.034" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_reticulum_nomadnet" time="42.223" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshtastic" time="32.003" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshcom" time="108.475" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_identity_matches_candidate_manifest" time="0.001"><skipped type="pytest.skip" message="not judged: test_release_meshcore_chat_repeater, test_release_meshcore_repeater did not pass, so the install is incomplete by that case's own report (the run is red already)">/tmp/repo/testlab/lhpc_testlab/release.py:324: not judged: test_release_meshcore_chat_repeater, test_release_meshcore_repeater did not pass, so the install is incomplete by that case's own report (the run is red already)</skipped></testcase><testcase classname="testlab.tests.release.test_release_verify" name="test_release_gui_predicate_names_only_gui_components" time="0.006" /><testcase classname="testlab.tests.release.test_release_verify" name="test_release_meshtastic_daemon" time="1804.428" /></testsuite></testsuites>

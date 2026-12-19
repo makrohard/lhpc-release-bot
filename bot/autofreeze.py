@@ -4,10 +4,11 @@ This module decides three things and touches nothing: WHICH stack regressed, WHA
 composition is, and WHAT the policy edit holding it looks like. The stages do the recovering,
 the issue and the push.
 
-The rule that shapes all of it: a freeze is only ever written for a failure that names its own
-stack. An infrastructure failure, an unreadable one, or one that could belong to a neighbour
-gets an ordinary failure report and no hold at all. Guessing which upstream change broke a run
-is exactly the thing that would quietly pin the wrong stack for weeks.
+The rule that shapes all of it: a hold needs a measured red and an input that moved in this run, of
+the stack it names, else of LHPC's libraries. A cancelled or foreign run, a typed transfer failure
+or an unreadable report gets an ordinary failure report and no hold. One fault can name several
+stacks, and each that moved is held: every hold is tried again when it expires, so an innocent one
+costs its stack an update, not a release.
 """
 from __future__ import annotations
 
@@ -50,14 +51,35 @@ class Unholdable(RuntimeError):
     """A stack cannot be held, for a reason that is about the source rather than the failure."""
 
 
-def attributed_stacks(evidence: str) -> list:
-    """Every stack the evidence explicitly blames, newest-first order not implied.
+# A CI job of LHPC that runs against ONE stack's pins. `pin-validation` is not one: most of it is
+# LHPC's own check.
+JOB_STACK = {"meshcore-host": "meshcore",
+             "rfdecode-meshtastic": "meshtastic", "rfdecode-reticulum": "reticulum"}
+# The jobs whose red measures LHPC itself without naming a stack.
+MEASURES = re.compile(r"test \(3\.\d+\)|guards|testlab")
+# The stack id of LHPC's own libraries (`_EXTRA_STACK`): blamed by every measured red test, held
+# only when no named stack moved (`decide`).
+LIBRARIES = "lhpc"
+# Runs the Meshtastic develop commit recorded in LHPC, not the pin this bot moves.
+DAEMON_LEG = "test_release_meshtastic_daemon"
 
-    Reading a failing CASE NAME instead would be wrong: `test_release_chat` can fail while
-    stopping the stack before it, or while the fake daemon is being prepared, and freezing chat
-    for that would hold the wrong thing indefinitely.
-    """
+
+def attributed_stacks(evidence: str) -> list:
+    """Every stack a marker in the evidence blames, newest-first order not implied."""
     return sorted({m["stack"] for m in REGRESSION.finditer(evidence or "")})
+
+
+def case_stacks(name: str, text: str, known) -> list:
+    """The stacks one failing lane case blames: those of its markers; without one, the stack of
+    `known` directly after `test_release_` or in the brackets of `test_slow_build_stack[...]`."""
+    if name == DAEMON_LEG:
+        return []
+    marked = attributed_stacks(text)
+    if marked:
+        return marked
+    return [s for s in sorted(known)
+            if name in (f"test_release_{s}", f"test_slow_build_stack[{s}]")
+            or name.startswith(f"test_release_{s}_")]
 
 
 def stack_inputs(manifest_text: str, stacks, policy: dict) -> dict:
@@ -110,61 +132,39 @@ def stack_inputs(manifest_text: str, stacks, policy: dict) -> dict:
 
 # The non-source inputs, and the stack each belongs to. Small and explicit on purpose: these are
 # the only inputs whose stack cannot be read out of the manifest's own component graph.
-# LHPC's libraries belong to the controller itself: no testlab case names "lhpc", so `decide`
-# never holds them on its own; a person freezes `[extra.lhpc-libraries]`.
+# LHPC's libraries belong to the controller itself.
 _EXTRA_STACK = {"graywolf": "graywolf",
                 "meshtastic-web": "meshtastic", "meshtastic-cli": "meshtastic",
-                "lhpc-libraries": "lhpc"}
+                "lhpc-libraries": LIBRARIES}
 
 
-UNATTRIBUTED = re.compile(r"UNATTRIBUTED-FAILURE (?P<case>\S+)")
-
-
-def unattributed_failures(evidence: str) -> list:
-    """Failing cases that carried no marker at all."""
-    return sorted({m["case"] for m in UNATTRIBUTED.finditer(evidence or "")})
-
-
-def decide(attributed, moved_keys, manifest_text: str, policy: dict, unattributed=(),
+def decide(attributed, moved_keys, manifest_text: str, policy: dict,
            moved_only: bool = False) -> tuple:
-    """`(keys_to_hold, refusal)` — what to freeze for these stacks, or why nothing may be.
+    """`({stack: {policy key: why}}, refusal)`: what to hold for the blamed stacks, or why nothing.
 
-    Five ways this refuses, and every one is a case where a hold would be a guess or a lie:
-
-      * nothing named a stack — infrastructure, a cancellation, an unreadable log.
-      * a failure named nobody while others were named. It may be what broke them.
-      * the source cannot be held at all: LHPC resolves an `artifact` source to the branch tip
-        and never checks its pin, so a hold there would not hold.
-      * the stack has no input this bot may move (chat's source is manual): an empty edit.
-      * the stack moved nothing this run, so this run did not break it.
+    Only a stack that moved an input this run is held: one that broke without an update of its own
+    was not broken by this run. LHPC's libraries are held when no other blamed stack moved. Refused
+    as a whole when a blamed stack has an input that cannot be held (`Unholdable`).
     """
     if not attributed:
         return {}, "nothing in the evidence named a stack"
-    if unattributed:
-        return {}, (f"{len(unattributed)} failure(s) named no stack "
-                    f"({', '.join(unattributed[:3])}) — a hold beside an unexplained failure "
-                    f"would be a guess")
+    moved = set(moved_keys)
     try:
-        keys = stack_inputs(manifest_text, attributed, policy)
-        # PER STACK, not over the union: one stack's failure can leave a band held and make a
-        # neighbour's marked assertion fail too, and holding the neighbour is the wrong-stack
-        # freeze this design exists to avoid.
-        moved = set(moved_keys)
-        unmoved = [s for s in attributed
-                   if not moved & set(stack_inputs(manifest_text, [s], policy))]
+        inputs = {s: stack_inputs(manifest_text, [s], policy) for s in attributed}
     except Unholdable as exc:
         return {}, str(exc)
-    if not keys:
-        return {}, (f"{', '.join(attributed)} has no input this bot may hold — its sources are "
-                    f"manual, so the hold would be empty")
-    if unmoved:
-        return {}, (f"{', '.join(unmoved)} failed but moved nothing this run — a stack that "
-                    f"broke with no changed input of its own needs investigation, not a hold")
+    hit = {s: keys for s, keys in inputs.items() if moved & set(keys)}
+    held = {s: keys for s, keys in hit.items() if s != LIBRARIES} or hit
+    if not held:
+        named = ", ".join(s for s in attributed if s != LIBRARIES)
+        return {}, ((f"{named} failed but moved nothing this run that this bot may hold" if named
+                     else "the red tests name no stack, and LHPC's libraries did not move")
+                    + " — this needs investigation, not a hold")
     if moved_only:
         # A BUILD failure is blamed on what changed, not on the stack's whole composition: the
         # inputs this candidate moved are held, the others keep moving.
-        keys = {k: v for k, v in keys.items() if k in moved}
-    return keys, ""
+        held = {s: {k: v for k, v in keys.items() if k in moved} for s, keys in held.items()}
+    return held, ""
 
 
 def freeze_edit(policy_text: str, keys: dict, reason: str, until: str = "") -> str:
