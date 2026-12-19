@@ -592,7 +592,7 @@ def night(tmp_path, monkeypatch):
     def git(*a, cwd=None, **k):
         if a[0] == "status":
             return "" if (cwd / "policy.toml").read_text() == gh.policy else " M policy.toml"
-        if a[0] == "add":
+        if a == ("add", "policy.toml"):
             staged[cwd] = (cwd / "policy.toml").read_text()
         if a[0] == "commit":
             committed[cwd] = staged.get(cwd, gh.policy)

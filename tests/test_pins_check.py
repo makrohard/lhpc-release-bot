@@ -691,14 +691,16 @@ def test_a_spent_bound_starts_nothing():
 
 
 def test_all_calls_share_one_bound(monkeypatch):
-    now = [0.0]
+    now, given = [0.0], []
     monkeypatch.setattr(pc.time, "monotonic", lambda: now[0])
 
     def six_seconds(argv, cwd=None, timeout=None):
+        given.append(timeout)
         now[0] += 6
         return subprocess.CompletedProcess(argv, 0, "", "")
     clock = pc.Clock(seconds=10)
     assert [clock.call(six_seconds, ["git"]).returncode for _ in range(3)] == [0, 0, 124]
+    assert given == [10, 4]                 # each call gets only what is left
 
 
 def test_a_hung_resolve_stops_the_check(tmp_path):
