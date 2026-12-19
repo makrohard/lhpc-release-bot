@@ -6,7 +6,10 @@ loudly as one that proved something. Each case here is one of those mistakes.
 """
 from __future__ import annotations
 
+import re
+
 import pytest
+import yaml
 
 from bot import cli
 from bot.attempt import Attempt
@@ -274,10 +277,9 @@ def test_only_a_retrys_plan_has_the_time_to_prove_the_held_baseline():
     """A retry with nothing left to move waits for a whole test lab run inside `plan`."""
     from bot.cli import BOUNDS
     from tests.test_one_reporter import RELEASE_YML
-    plan = RELEASE_YML.read_text().partition("\n  plan:")[2]
-    limit = next(ln for ln in plan.splitlines() if ln.startswith("    timeout-minutes: "))
-    retry, first = limit.split("inputs.round && ")[1].removesuffix(" }}").split(" || ")
-    assert int(retry) * 60 > BOUNDS["testlab"] and first == "35"
+    limit = yaml.safe_load(RELEASE_YML.read_text())["jobs"]["plan"]["timeout-minutes"]
+    retry = re.fullmatch(r"\$\{\{ inputs\.round && (\d+) \|\| 35 \}\}", limit)
+    assert retry and int(retry[1]) * 60 > BOUNDS["testlab"]
 
 
 def test_every_api_call_the_stages_make_exists():

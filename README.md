@@ -45,7 +45,7 @@ candidate off the branch or behind the pin, a release whose checksums cannot be 
 that does not fit its LHPC constraints file, a library lock that does not compile or breaks one
 of the `pins-lock` rules below. Its `degraded source: <key>` issue says why, and the next run
 tries again. What still stops the run: a pin that LHPC's own `pin-validation` would refuse (it is
-no longer on its branch, or the input would be kept although its recorded tag is gone or names
+no longer on its branch, or it would stay although the tag recorded for it is gone or names
 another commit; a held or `manual` input is not checked for this), an upstream that refuses the
 read instead of being unreachable (no such repository or branch, no permission), and a fault of
 the bot's own tools or policy.
@@ -245,7 +245,8 @@ stay until a later release has tried the input. To lift a hold sooner, delete bo
 other hold.
 
 When you thaw by hand, close the incident too: the next hold of the same stack would otherwise be
-written into it.
+written into it. An old incident that names several stacks in its title is closed by hand, once no
+line in `policy.toml` names it.
 
 ## Running it, pausing it, retrying it
 

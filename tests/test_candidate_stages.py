@@ -929,8 +929,8 @@ class _Upstream:
     def commit(self, name, needs="fixture-core>=1.0"):
         write(self.path, "pyproject.toml", f'[project]\nname = "{name}"\ndependencies = ["{needs}"]\n')
         git("add", "-A", cwd=self.path)
-        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", name,
-            cwd=self.path)
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m",
+            f"{self.path.name}: {name}", cwd=self.path)       # else both repositories have one sha
         return git("rev-parse", "HEAD", cwd=self.path)
 
     def rewrite(self):
@@ -1062,6 +1062,12 @@ class _KeepCtx(_Ctx):
         return sorted(i["title"] for i in self.issues if i["state"] == "open")
 
 
+def _candidate(world, ctx) -> tuple:
+    """The pushed candidate's manifest, and the commit it pins for each of the two sources."""
+    text = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST}", cwd=world.origin)
+    return text, {s.path: s.pin for s in cli.mf.pinned_sources(text)}
+
+
 @pytest.fixture
 def world(tmp_path, origin, monkeypatch):
     return _World(tmp_path, origin, monkeypatch)
@@ -1161,8 +1167,9 @@ def test_an_input_that_cannot_move_keeps_its_pin_and_the_rest_is_released(world,
     ctx = world.run()
     assert not isinstance(ctx, cli.Stop), ctx
     assert ctx.att.moved_keys == [k for k in ("src/cli", "src/good") if k != key]
-    candidate = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST}", cwd=world.origin)
-    assert world.good.tip in candidate and (world.cli.pin in candidate) == (key == "src/cli")
+    candidate, pins = _candidate(world, ctx)
+    assert pins == {"src/cli": world.cli.pin if key == "src/cli" else world.cli.tip,
+                    "src/good": world.good.tip}
     assert '"1.0.0"' in candidate and '"2.7.2"' in candidate
     assert git("show", f"{ctx.att.candidate_sha}:requirements.txt", cwd=world.origin) == \
         COMMITTED.strip()
@@ -1212,7 +1219,8 @@ def test_every_usable_input_moves_with_its_own_downloads(world):
                                           "extra.meshtastic-web", "src/cli", "src/good"]
     assert world.fetched.count("checksums.txt") == 3 and world.fetched.count("build.tar") == 2
     assert len({id(c) for c in world.clocks}) == 2          # the refresh's, and one for all checks
-    candidate = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST}", cwd=world.origin)
+    candidate, pins = _candidate(world, ctx)
+    assert pins == {"src/cli": world.cli.tip, "src/good": world.good.tip}
     assert hashlib.sha256(b"the web client").hexdigest() in candidate
     script = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST.rsplit('/', 1)[0]}"
                          "/scripts/graywolf-fetch.sh", cwd=world.origin)
@@ -1265,6 +1273,16 @@ def _pinned_by(tag):
     return given
 
 
+def _our_tag_replaced(gone):
+    """A new tag names the pinned commit; the one the manifest records is gone, or names another."""
+    def given(w):
+        w.policy["source"]["src/cli"] = {"track": "tag"}
+        git("tag", "v1.1", w.cli.pin, cwd=w.cli.path)
+        git("tag", *(["-d", "v1.0"] if gone else ["-f", "v1.0"]), cwd=w.cli.path)
+    given.__name__ = f"our-tag-replaced-and-{'gone' if gone else 'moved'}"
+    return given
+
+
 def _branch_gone(w):
     git("branch", "-m", "main", "trunk", cwd=w.cli.path)
 
@@ -1277,6 +1295,8 @@ def _branch_gone(w):
     (_our_tag_moved_forward_and_a_conflict, "v1.0 now names"),
     (_pinned_by("v0.9-1-g{pin:.6}"), "is gone upstream"),          # too short to name a commit
     (_pinned_by("v0.9-1-g0000000"), "is gone upstream"),           # another commit's
+    (_our_tag_replaced(True), "v1.0 is gone upstream"),
+    (_our_tag_replaced(False), "v1.0 now names"),
     (_branch_gone, "couldn't find remote ref"),
 ], ids=lambda v: v.__name__.strip("_") if callable(v) else v[:12])
 def test_a_pin_that_no_longer_stands_stops_the_plan(world, given, why):
@@ -1312,7 +1332,8 @@ def _unknown_track(w):
 
 @pytest.mark.parametrize("given", [
     _no_tool("-c"), _no_tool("venv"), _no_tool("--disable-pip-version-check"),
-    _no_tool("--upgrade", 124), _no_tool("--upgrade", 127), _spent("--upgrade"), _token,
+    _no_tool("--upgrade", 124), _no_tool("--upgrade", 127), _no_tool("--upgrade", -9),
+    _spent("--upgrade"), _token,
     _unknown_track], ids=lambda g: g.__name__.strip("_"))
 def test_a_broken_tool_in_the_lock_refresh_or_an_unknown_track_stops(world, given):
     given(world)
@@ -1320,9 +1341,24 @@ def test_a_broken_tool_in_the_lock_refresh_or_an_unknown_track_stops(world, give
     assert isinstance(stop, cli.Stop) and stop.code == "input-unjudged"
 
 
+def _killed_beside_a_conflict(w):
+    """The resolver is killed; the second call, which only looks for the cause, finds one."""
+    real = w.process
+    cause = ("The conflict is caused by:\n    The user requested fixture-core>=2.0\n"
+             "    The user requested (constraint) fixture-core==1.0\n")
+
+    def process(argv, cwd=None, timeout=None):
+        if "--dry-run" not in argv:
+            return real(argv, cwd, timeout)
+        return subprocess.CompletedProcess(argv, *((-9, "", "ERROR: ResolutionImpossible")
+                                                   if "--quiet" in argv else (1, cause, "")))
+    w.process = process
+
+
 @pytest.mark.parametrize("given", [
     _no_tool("-c"), _no_tool("venv"), _no_tool("init", 128), _no_tool("fetch", 124),
-    _no_tool("--dry-run", 124), _spent("--dry-run"), _token], ids=lambda g: g.__name__.strip("_"))
+    _no_tool("fetch", -9), _no_tool("--dry-run", 124), _no_tool("--dry-run", -9),
+    _killed_beside_a_conflict, _spent("--dry-run"), _token], ids=lambda g: g.__name__.strip("_"))
 def test_a_broken_tool_in_the_constraints_check_stops(world, given):
     world.policy["extra"]["lhpc-libraries"]["freeze"] = "no refresh: the constraints check is first"
     given(world)

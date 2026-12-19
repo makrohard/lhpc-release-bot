@@ -336,7 +336,9 @@ def examine(source, rule: dict, remote: Remote) -> Finding:
             return Finding(status="fault", detail=f"unknown track {track!r}", **base)
 
         if candidate == source.pin:
-            return Finding(status="at-pin", candidate=candidate, tag=tag, **base)
+            broken = pin_fault(source, remote)      # the tag the manifest records, not the new one
+            return Finding(status="fault" if broken else "at-pin", detail=broken,
+                           candidate=candidate, tag=tag, **base)
         if not remote.is_ancestor(source.remote, source.branch, source.pin, candidate):
             return unusable("the candidate is not a descendant of the current pin — upstream "
                             "rewrote history or the tag left the branch",

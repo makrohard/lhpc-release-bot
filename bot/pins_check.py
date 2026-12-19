@@ -80,9 +80,9 @@ def run(argv, cwd=None, timeout=CALL_BOUND) -> subprocess.CompletedProcess:
 
 
 def _judged(code: int) -> bool:
-    """A failed call that ran to its end says something about the input; one cut off (124) or never
-    started (127) says nothing."""
-    return code not in (124, 127)
+    """A failed call that ran to its end says something about the input; one cut off (124), never
+    started (127) or killed by a signal (negative) says nothing."""
+    return code > 0 and code not in (124, 127)
 
 
 class Clock:
@@ -649,7 +649,7 @@ def check_constraints(lhpc: Path, manifest_text: str, moved, runner=run, python=
             code, err = resolve(str(venv / "bin" / "python"), reqs, cfile, tmp, runner=runner,
                                 clock=clock)
             cause = None
-            if code != 0 and "ResolutionImpossible" in err:   # once more without --quiet, for the
+            if _judged(code) and "ResolutionImpossible" in err:   # once more without --quiet, for the
                 _, out = resolve(str(venv / "bin" / "python"), reqs, cfile, tmp, runner=runner,
                                  clock=clock, quiet=False)   # cause, while the scratch venv exists
                 cause, err = _conflict(out), out or err
