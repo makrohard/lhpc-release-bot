@@ -186,7 +186,7 @@ writes itself carry `held_until` (below).
 
 When the proof of a candidate fails and the failure names a stack that moved an input in this run,
 the bot holds that stack, opens an incident and retries the release with everything else still
-advancing. Several named stacks are held together. What names a stack:
+advancing. Several named stacks are held together, each with its own incident. What names a stack:
 
 | red | stack |
 |---|---|
@@ -213,24 +213,27 @@ When `policy.toml` was edited at the same moment, it never overwrites that edit:
 the recovery of the next full run writes the hold and sends the retry.
 
 What it does, in order: recover the attempt and confirm the binary index is back, open or update
-one incident labelled `auto-freeze`, write the holds into `policy.toml` on `main`, dispatch the
-retry, and close the attempt. The incident carries the rejected candidate, the retained one and the
-retry link.
+one incident per stack, labelled `auto-freeze`, write the holds into `policy.toml` on `main`, close
+the failure report with a link to the incidents, dispatch the retry, and close the attempt. An
+incident carries the rejected candidate, the retained one and the retry link.
 
 **A retry is an ordinary full run** that plans from the current `main` and knows its place in the
 chain (the `round` input). When another stack fails in it, that one is held the same way and the next
 retry follows, up to three; the failure of the third holds nothing more and stops with the report.
 When nothing is left to move, the retry proves the held versions as they stand and releases nothing.
-When a hold cannot be followed by a retry, the incident, or the failure report if there is no incident
-yet, stays open and says why.
+When a hold cannot be followed by a retry, its incidents, or the failure report if there are none
+yet, stay open and say why.
 
-Every hold the bot writes carries `held_until`, seven days later. Until then it holds; from that
-date the input moves again and the next run proves it. A green release that moved it deletes the
-`freeze` and `held_until` lines and closes the incident (`finalize`); a red that names the stack
-again renews the date, and any other red leaves it expired. To
-lift it sooner, delete both lines, as with any other hold.
+Every hold the bot writes carries `held_until`, the next Monday. It holds until that day begins (UTC);
+from then on the input moves again and the next run proves it. A green release that tried it, because it
+moved or because upstream is at the pin again, deletes the `freeze` and `held_until` lines, and closes
+the incident once no line names it (`finalize`). An input that was not reachable was not tried, so its
+line and the incident stay. A red that names the stack again renews the hold; any other red leaves it
+expired. On a Monday when nothing at all has an update, nothing is tried: an expired hold and its
+incident then stay until a later release has tried the input. To lift a hold sooner, delete both lines,
+as with any other hold.
 
-When you thaw by hand, close the incident too: the next hold of the same stacks would otherwise be
+When you thaw by hand, close the incident too: the next hold of the same stack would otherwise be
 written into it.
 
 ## Running it, pausing it, retrying it

@@ -151,9 +151,9 @@ class Ctx:
         self.bot_gh = GitHub(self.bot_token or self.token)
         self.mode = os.environ.get("MODE", "full")
         # Set only on a retry, by the recovery that wrote its hold: which attempt it follows, the
-        # incident it reports to, and its place in the night's chain (0 = no retry; LAST_ROUND).
+        # incidents it reports to, and its place in the night's chain (0 = no retry; LAST_ROUND).
         self.retry_of = os.environ.get("RETRY_OF", "")
-        self.retry_incident = int(os.environ.get("RETRY_INCIDENT") or 0)
+        self.retry_incident = [int(n) for n in os.environ.get("RETRY_INCIDENT", "").split(",") if n]
         self.round = int(os.environ.get("RETRY_ROUND") or 0)
         self.run_id = os.environ.get("GITHUB_RUN_ID", "local")
         self.run_url = (f"https://github.com/{BOT}/actions/runs/{self.run_id}"
@@ -828,6 +828,8 @@ def stage_plan(ctx: Ctx) -> int:
                   candidate_sha=candidate, branch=branch, dev_sha=dev_sha,
                   moved_keys=[f.key for f in moved], retry_of=ctx.retry_of,
                   retry_incident=ctx.retry_incident, round=ctx.round,
+                  thaw=[key for key in up.expired_holds(policy)
+                        if any(f.key == key and f.status in ("move", "at-pin") for f in found)],
                   base_ref=base_ref(), inputs=[asdict(f) for f in moved],
                   binary_index=binary_index,
                   notes=[f"moves: {', '.join(f.key for f in moved)}"])
@@ -989,17 +991,17 @@ def _verify_baseline(ctx: Ctx, frozen, ref: str) -> str:
 
 
 def report_retry_outcome(ctx: Ctx, outcome: str, att: Attempt | None = None) -> None:
-    """Tell the incident what became of its retry. Not only failure: an incident that says a
+    """Tell every incident what became of its retry. Not only failure: an incident that says a
     retry is owed for ever is as misleading as one that claims a hold it never wrote."""
     retry_of = att.retry_of if att else ctx.retry_of
     if not retry_of:
         return
     run_id = att.run_id if att else ctx.run_id
-    # Suppress lookup and reporting exceptions so the original failure remains visible.
-    with contextlib.suppress(Exception):        # never turn a report into the run's own failure
-        # A hand-run `finish` carries no retry inputs: the retry's own record names the incident.
-        incident = ctx.retry_incident or (att.retry_incident if att else 0)
-        if incident:
+    # A hand-run `finish` carries no retry inputs: the retry's own record names the incidents.
+    for incident in ctx.retry_incident or (att.retry_incident if att else []):
+        # Never turn a report into the run's own failure, nor one refused comment into silence on
+        # the other incidents.
+        with contextlib.suppress(Exception):
             ctx.bot_gh.comment(BOT, incident, f"Retry {run_id}: {outcome}")
 
 
@@ -2251,8 +2253,9 @@ def _find_image_run(ctx: Ctx, tag: str) -> int:
 
 
 def _thaw_proved(ctx: Ctx, att: Attempt) -> None:
-    """A release that MOVED an input whose bot-written hold had expired has proved it: delete the
-    hold from `policy.toml` and close each incident none of whose holds remain. Best-effort after
+    """A release that tried an input whose bot-written hold had expired (it moved, or is at its pin)
+    has proved it: delete the hold from `policy.toml` and close each incident none of whose holds
+    remain. `att.thaw` names them, as the plan saw them. Best-effort after
     the release — a thaw that fails leaves an expired hold, which already holds nothing."""
     try:
         bot = ctx.clone(BOT, "main", token=ctx.bot_token or ctx.token)
@@ -2261,7 +2264,7 @@ def _thaw_proved(ctx: Ctx, att: Attempt) -> None:
     except (RuntimeError, OSError, ValueError) as exc:
         ctx.summary(f"\nThe policy could not be read for a thaw ({exc}); nothing was thawed.")
         return
-    keys = sorted(set(up.expired_holds(policy)) & set(att.moved_keys))
+    keys = sorted(set(up.expired_holds(policy)) & set(att.thaw))
     if not keys:
         return
 
@@ -2278,7 +2281,7 @@ def _thaw_proved(ctx: Ctx, att: Attempt) -> None:
     left = tomllib.loads(thawed)
     # Each incident is closed BEFORE the policy is pushed: an incident stays open while a line
     # naming it is in the policy, so a close that fails leaves both for the next release that
-    # moves the input, never an open incident whose hold is already gone. (An incident closed
+    # tries the input, never an open incident whose hold is already gone. (An incident closed
     # before a later one failed is named by an expired line until then: harmless, it holds nothing.)
     try:
         for number in sorted(incidents):
@@ -2286,13 +2289,13 @@ def _thaw_proved(ctx: Ctx, att: Attempt) -> None:
                      for k, r in entries.items() if f"/issues/{number}" in str(r.get("freeze", ""))]
             if still:
                 continue
-            ctx.bot_gh.comment(BOT, number, f"Thawed: {', '.join(keys)} moved in {att.version} "
-                                            f"and every required check passed ({ctx.run_url}).")
+            ctx.bot_gh.comment(BOT, number, f"Thawed: {', '.join(keys)} proved by {att.version}: "
+                                            f"every required check passed ({ctx.run_url}).")
             ctx.bot_gh.update_issue(BOT, number, state="closed")
     except GitHubError as exc:
         ctx.summary(f"\nThe incidents of the proved holds on {', '.join(keys)} could not be closed "
                     f"({exc}); nothing was thawed. The holds have expired and hold nothing; the "
-                    f"next release that moves them thaws them again.")
+                    f"next release that tries them thaws them again.")
         return
     try:
         policy_p.write_text(thawed)
@@ -2603,18 +2606,20 @@ def _settle(ctx: Ctx, number: int, att: Attempt, outcome: str) -> None:
 
 
 LAST_ROUND = 3     # a night is the first run and at most three retries; the last one holds nothing
-HOLD_DAYS = 7      # a hold this bot writes is re-proved after a week; a person's freeze never
 
 
-def _hold_until(days: int) -> str:
+def _hold_until() -> str:
+    """A hold this bot writes ends when the next Monday begins (UTC), whatever day it is written:
+    that day's scheduled run tries the input again. A person's freeze never ends by itself."""
     import datetime
-    return (datetime.date.fromisoformat(up.today()) + datetime.timedelta(days=days)).isoformat()
+    day = datetime.date.fromisoformat(up.today())
+    return (day + datetime.timedelta(days=7 - day.weekday())).isoformat()
 
 
 def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> str:
-    """Hold the stacks this run's evidence blamed, say so in an incident, and send the retry: an
-    ordinary full run, one round later. Returns what settles the attempt: the retry's run id, why
-    there is none, or "" when the failure blamed nothing.
+    """Hold the stacks this run's evidence blamed, each with its own incident, and send the retry:
+    an ordinary full run, one round later. Returns what settles the attempt: the retry's run id,
+    why there is none, or "" when the failure blamed nothing.
 
     It runs after a CONFIRMED restore, never on a released attempt. A hold that cannot be written
     raises and leaves the attempt open: a retry without it would rediscover the same break.
@@ -2623,10 +2628,10 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> str:
         return ""
 
     def _no_hold(why: str) -> str:
-        """Say it where somebody will read it: on the incident an earlier pass opened, else on this
-        attempt's failure report. Either stays open."""
+        """Say it where somebody will read it: on the incidents an earlier pass opened, else on this
+        attempt's failure report. They stay open."""
         ctx.summary(f"\nno automatic hold: {why}")
-        for issue in [att.incident] if att.incident else _reports(ctx, _report_marker(att.run_id)):
+        for issue in att.incident or _reports(ctx, _report_marker(att.run_id)):
             ctx.bot_gh.comment(BOT, issue, f"No retry will follow: {why}. The hold, if one was "
                                            "written, stands.")
         return f"none: {why}"
@@ -2649,57 +2654,68 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> str:
     # The record owes the retry BEFORE any issue says so: a run lost after the issue write must
     # leave a record that still blocks the next release, not one that reads as settled.
     att.regression = sorted(held)
-    keys = {key: why for of_stack in held.values() for key, why in of_stack.items()}
-    att.frozen = sorted(keys)
+    att.frozen = sorted({key for keys in held.values() for key in keys})
     ctx.save_attempt(number, att)
-    incident = af.already_open(ctx.bot_gh.open_issues(BOT, af.LABEL), att.regression)
-    until = _hold_until(HOLD_DAYS)
-    body = rp.incident(att, keys, ctx.run_url, until=until)
-    if incident:
-        ctx.bot_gh.update_issue(BOT, incident, body=body)
-    else:
-        incident = ctx.bot_gh.create_issue(
-            BOT, af.incident_title(att.regression), body, [af.LABEL])["number"]
-
+    until, issues = _hold_until(), ctx.bot_gh.open_issues(BOT, af.LABEL)
+    bodies = {}                                         # incident -> its body so far
+    for stack in att.regression:
+        body = rp.incident(att, stack, held[stack], ctx.run_url, until)
+        incident = af.already_open(issues, stack)
+        if incident:
+            ctx.bot_gh.update_issue(BOT, incident, body=body)
+        else:
+            incident = ctx.bot_gh.create_issue(BOT, af.incident_title(stack), body,
+                                               [af.LABEL])["number"]
+        bodies[incident] = body
     # Written down BEFORE the policy is touched: a job lost between this save and the push leaves
-    # a record that names the incident asserting the owed retry.
-    att.incident = incident
+    # a record that names the incidents asserting the owed retry.
+    att.incident = list(bodies)
     ctx.save_attempt(number, att)
 
-    reason = (f"Automatic hold after {att.evidence or 'a failed release'}; "
-              f"see {BOT_URL}/issues/{incident}")
+    def tell(more: str) -> None:
+        for incident, body in bodies.items():
+            ctx.bot_gh.update_issue(BOT, incident, body=f"{body}\n\n{more}")
+
+    links = ", ".join(f"#{n}" for n in bodies)
     try:
-        policy_p.write_text(af.freeze_edit(policy_p.read_text(), keys, reason, until=until))
+        text = policy_p.read_text()
+        for stack, incident in zip(att.regression, bodies, strict=True):
+            reason = (f"Automatic hold after {att.evidence or 'a failed release'}; "
+                      f"see {BOT_URL}/issues/{incident}")
+            text = af.freeze_edit(text, held[stack], reason, until=until)
+        policy_p.write_text(text)
         if git("status", "--porcelain", "policy.toml", cwd=bot).strip():
             git("add", "policy.toml", cwd=bot)
             git("commit", "-q", "-m",
-                f"auto-freeze: hold {', '.join(att.regression)} (#{incident})", cwd=bot)
+                f"auto-freeze: hold {', '.join(att.regression)} ({links})", cwd=bot)
             # No force. A policy somebody edited meanwhile is a reason to stop and reconcile,
             # never to overwrite: the other edit may be a hold of their own.
             git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=bot)
         else:
             # The requested holds already exist. An empty commit would fail.
-            print(f"the hold on {', '.join(sorted(keys))} is already in policy.toml; resuming")
+            print(f"the hold on {', '.join(att.frozen)} is already in policy.toml; resuming")
     except (RuntimeError, ValueError) as exc:
-        ctx.bot_gh.update_issue(BOT, incident, body=body + "\n\n**The hold was NOT written**: "
-                                f"{exc}. Nothing was retried. Apply the freeze by hand.")
+        tell(f"**The hold was NOT written**: {exc}. Nothing was retried yet: the next full run "
+             "writes it and sends the retry.")
         raise Stop("recover", f"the automatic hold could not be written: {exc}",
-                   "The attempt is recovered and nothing was released. Apply the freeze by "
-                   "hand, or re-run once the policy is settled.") from None
+                   "Nothing was released. The attempt stays open: the recovery of the next full "
+                   "run writes the hold and sends the retry.") from None
 
-    ctx.bot_gh.update_issue(BOT, incident, body=body + "\n\nThe hold is written. Its retry is "
-                            "linked below; if none is, the next full run sends it.")
-    ctx.summary(f"\nHeld {', '.join(att.regression)} and recorded incident #{incident}.")
+    tell("The hold is written. Its retry is linked below; if none is, the next full run sends it.")
+    ctx.summary(f"\nHeld {', '.join(att.regression)} ({links}).")
+    # From here on the incidents carry this failure; its own report has nothing left to say.
+    for report in _reports(ctx, _report_marker(att.run_id)):
+        ctx.bot_gh.comment(BOT, report, f"{', '.join(att.regression)} held; it goes on in {links}.")
+        ctx.bot_gh.update_issue(BOT, report, state="closed")
 
     child = ctx.bot_gh.dispatch(BOT, RELEASE_WORKFLOW, "main",
                                 {"mode": "full", "retry_of": att.run_id,
-                                 "retry_incident": str(incident),
+                                 "retry_incident": ",".join(map(str, bodies)),
                                  "round": str(att.round + 1),
                                  # From the RECORD, not the environment: an ordinary `recover`
                                  # supplies no `lhpc_ref`. A rehearsal's child is a rehearsal.
                                  "lhpc_ref": "" if att.base_ref == "main" else att.base_ref})
-    ctx.bot_gh.update_issue(BOT, incident, body=body
-                            + f"\n\nThe hold is written. Retry: {BOT_URL}/actions/runs/{child}")
+    tell(f"The hold is written. Retry: {BOT_URL}/actions/runs/{child}")
     ctx.summary(f"Retry dispatched as run {child}; this run ends here rather than waiting for "
                 f"a child that shares its concurrency group.")
     return str(child)

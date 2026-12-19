@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 
 import pytest
@@ -233,16 +234,13 @@ def test_an_extra_input_is_held_the_same_way():
     assert tomllib.loads(out)["extra"]["meshtastic-web"]["freeze"].startswith("automatic")
 
 
-# ------------------------------------------------------------------ one incident, one retry
+# ------------------------------------------------------------------ one incident per stack
 
-def test_an_incident_for_the_same_group_is_reused_not_reopened():
-    """A stack that fails again next week updates one incident instead of opening another every
-    Monday."""
+def test_a_stack_has_one_incident_while_it_is_open():
     issues = [{"number": 4, "title": "auto-freeze: meshcore"},
-              {"number": 9, "title": "auto-freeze: kiss, meshcore"}]
-    assert af.already_open(issues, ["meshcore"]) == 4
-    assert af.already_open(issues, ["meshcore", "kiss"]) == 9
-    assert af.already_open(issues, ["voice"]) == 0
+              {"number": 9, "title": "auto-freeze: kiss"}]
+    assert af.already_open(issues, "meshcore") == 4
+    assert af.already_open(issues, "voice") == 0
 
 
 # ------------------------------------------------------------------ the orchestration itself
@@ -307,7 +305,7 @@ class FakeCtx:
         self.summaries.append(text)
 
     def save_attempt(self, number, att):
-        self.saved.append((number, att.frozen[:], att.incident, list(att.notes)))
+        self.saved.append((number, att.frozen[:], att.incident[:], list(att.notes)))
         return number
 
 
@@ -383,7 +381,7 @@ def test_a_build_failure_holds_only_what_it_moved_in_the_exact_policy(freeze_ctx
     assert (tmp_path / "lhpc-release-bot" / "policy.toml").read_text() == (
         '[source."src/openhop-core"]\ntrack = "tip"\nfreeze = "Automatic hold after binary build '
         'run 77 for meshcore on ccccccccc; see https://github.com/makrohard/lhpc-release-bot/'
-        'issues/42 \\u2014 holds meshcore"\nheld_until = "2026-10-23"\n\n'
+        'issues/42 \\u2014 holds meshcore"\nheld_until = "2026-10-19"\n\n'
         '[source."src/meshcore-cli"]\ntrack = "tag"\n')
 
 
@@ -547,6 +545,13 @@ class _NightCtx(FakeCtx):
         return d
 
 
+def _named_by(ctx, number) -> set:
+    """The policy keys whose hold names this incident."""
+    doc = tomllib.loads((ctx.clone("o/lhpc-release-bot") / "policy.toml").read_text())
+    return {k for k, rule in {**doc["source"], **doc["extra"]}.items()
+            if rule.get("freeze", "").partition(" — ")[0].endswith(f"/issues/{number}")}
+
+
 def _held(policy) -> set:
     doc = tomllib.loads(policy.read_text())
     return ({k for k, rule in doc["source"].items() if "freeze" in rule}
@@ -573,7 +578,7 @@ def night(tmp_path, monkeypatch):
             cli.stage_prove(ctx)
         cli._file_report(ctx, f"<!--auto-release:{run_id}-->", "stopped", stop.value.observed)
         if lost:
-            with pytest.raises(_Lost), monkeypatch.context() as m:
+            with pytest.raises((_Lost, cli.Stop)), monkeypatch.context() as m:
                 lost(m, ctx)
                 cli.stage_recover(ctx)
         else:
@@ -608,8 +613,17 @@ def test_a_stack_break_that_also_turns_ci_red_is_held_and_retried(night, junit, 
     ctx, got = night(moved, red={"meshcore-host": "failure", "release-verify": "failure"},
                      lane=_real(junit))
     assert got == held
-    stacks = sorted(s for s, paths in NIGHT_STACKS.items() if held & set(paths))
-    assert [i["title"] for i in ctx.gh.open_issues("", af.LABEL)] == [af.incident_title(stacks)]
+    # one issue per held stack and no other, named by each of that stack's lines
+    issues = {i["title"]: i["number"] for i in ctx.gh.open_issues("", af.LABEL)}
+    stacks = {s: paths for s, paths in NIGHT_STACKS.items() if held & set(paths)}
+    assert sorted(issues) == sorted(af.incident_title(s) for s in stacks)
+    for stack, paths in stacks.items():
+        number = issues[af.incident_title(stack)]
+        assert _named_by(ctx, number) == set(paths)
+        body = ctx.gh.issues[number]["body"]
+        assert body.startswith(f"**{stack}** is held") and body.endswith("/actions/runs/777")
+    assert ctx.gh.dispatched[0]["retry_incident"] == ",".join(map(str, sorted(issues.values())))
+    assert ctx.gh.open_issues("", "auto-release") == []         # the holds carry the failure now
     assert [d["retry_of"] for d in ctx.gh.dispatched] == ["100"]
 
 
@@ -699,13 +713,13 @@ def test_each_round_holds_the_next_broken_stack_and_the_third_retry_is_the_last(
             sent = ctx.gh.dispatched[n]
             assert (sent["mode"], sent["retry_of"], sent["round"]) == ("full", f"{100 + n}",
                                                                        str(n + 1))
-            assert sent["retry_incident"] == str(_attempt(ctx.gh, f"{100 + n}")[1].incident)
+            assert sent["retry_incident"] == str(*_attempt(ctx.gh, f"{100 + n}")[1].incident)
         assert held == all_held
         assert _attempt(ctx.gh, f"{100 + n}")[0] == "closed"
         moved = [k for k in moved if k not in held]
     assert len(ctx.gh.dispatched) == 3
     assert _attempt(ctx.gh, "103")[1].retry_run.startswith("none: this was retry 3")
-    report = ctx.gh.open_issues("", "auto-release")[-1]             # open, and it says so
+    [report] = ctx.gh.open_issues("", "auto-release")               # the one night's end
     assert "<!--auto-release:103-->" in report["body"]
     assert "No retry will follow: this was retry 3" in ctx.gh.by_issue[report["number"]][-1]
 
@@ -722,14 +736,18 @@ def test_libraries_that_break_every_stack_are_held_in_the_second_round(night):
     assert [d["round"] for d in ctx.gh.dispatched] == ["1", "2"]
 
 
-def _push_lost(m, ctx):
+def _push_lost(m, ctx, end=_Lost):
     real = cli.git
 
     def git(*a, **k):
         if a[:1] == ("push",) and "HEAD:refs/heads/main" in a:
-            raise _Lost
+            raise end
         return real(*a, **k)
     m.setattr(cli, "git", git)
+
+
+def _push_refused(m, ctx):
+    _push_lost(m, ctx, RuntimeError("main moved"))
 
 
 def _dispatch_not_sent(m, ctx):
@@ -748,10 +766,10 @@ def _dispatch_reply_lost(m, ctx):
 KISS_RED = {"red": LANE, "lane": _junit(test_release_kiss=_marked("kiss"))}
 
 
-@pytest.mark.parametrize("lost, sent", [(_push_lost, 1), (_dispatch_not_sent, 1),
-                                        (_dispatch_reply_lost, 2)],
-                         ids=["before-the-hold-is-pushed", "before-the-retry-is-sent",
-                              "after-the-retry-is-sent"])
+@pytest.mark.parametrize("lost, sent", [(_push_lost, 1), (_push_refused, 1),
+                                        (_dispatch_not_sent, 1), (_dispatch_reply_lost, 2)],
+                         ids=["before-the-hold-is-pushed", "the-push-is-refused",
+                              "before-the-retry-is-sent", "after-the-retry-is-sent"])
 def test_a_recovery_cut_off_before_it_settles_is_completed_by_the_next_run(night, tmp_path, lost,
                                                                            sent):
     """`main` has moved by then, which changes nothing: the hold is computed from the attempt's own
@@ -759,6 +777,8 @@ def test_a_recovery_cut_off_before_it_settles_is_completed_by_the_next_run(night
     ctx, _ = night(["src/loraham-kiss-tnc"], lost=lost, **KISS_RED)
     state, att = _attempt(ctx.gh)
     assert state == "open" and att.unresolved          # it blocks every later run, its retry too
+    other = ctx.gh.create_issue("", "stopped", "\n<!--auto-release:99-->", ["auto-release"])["number"]
+    [report] = [n for n, i in ctx.gh.issues.items() if "<!--auto-release:100-->" in i["body"]]
 
     ctx.gh.main = "9" * 40
     later = _NightCtx(tmp_path, ctx.gh, "900")
@@ -769,7 +789,30 @@ def test_a_recovery_cut_off_before_it_settles_is_completed_by_the_next_run(night
     assert [(d["retry_of"], d["round"]) for d in ctx.gh.dispatched] == [("100", "1")] * sent
     assert _held(later.clone("o/lhpc-release-bot") / "policy.toml") == {"src/loraham-kiss-tnc"}
     [incident] = ctx.gh.open_issues("", af.LABEL)
-    assert incident["number"] == att.incident and incident["body"].endswith("/actions/runs/777")
+    assert [incident["number"]] == att.incident and incident["body"].endswith("/actions/runs/777")
+    assert [i["number"] for i in ctx.gh.open_issues("", "auto-release")] == [other]
+    assert ctx.gh.by_issue[report][-1].endswith(f"it goes on in #{incident['number']}.")
+
+
+def test_a_refused_push_says_in_the_incident_what_happens_next(night):
+    ctx, _ = night(["src/loraham-kiss-tnc"], lost=_push_refused, **KISS_RED)
+    [incident] = ctx.gh.open_issues("", af.LABEL)
+    assert incident["body"].endswith("the next full run writes it and sends the retry.")
+
+
+def test_a_record_from_before_the_lists_is_settled_the_same_way(night, tmp_path):
+    ctx, _ = night(["src/loraham-kiss-tnc"], lost=_dispatch_not_sent, **KISS_RED)
+    [(issue, record)] = [(i, json.loads(m[1])) for i in ctx.gh.issues.values()
+                         if (m := re.search(r"<!--attempt\n(.*?)\n-->", i["body"], re.S))]
+    del record["round"], record["thaw"]
+    [record["incident"]], record["retry_incident"] = record["incident"], 0
+    issue["body"] = f"<!--attempt\n{json.dumps(record)}\n-->"
+    later = _NightCtx(tmp_path, ctx.gh, "900")
+    later.attempt_id = "100"
+    assert cli.stage_recover(later) == 0
+    state, att = _attempt(ctx.gh)
+    assert state == "closed" and att.retry_run == "777" and att.retry_incident == []
+    assert ctx.gh.dispatched[0]["retry_incident"] == str(record["incident"])
 
 
 def test_a_hold_refused_on_the_second_pass_settles_and_its_incident_stays_open(night, tmp_path):
@@ -809,7 +852,9 @@ def test_a_released_retry_that_owes_its_image_is_the_only_thing_left_to_finish(n
 
 def test_the_release_workflow_takes_every_input_a_retry_is_sent_with(night, monkeypatch):
     """GitHub refuses a dispatch that names an input the workflow does not declare."""
-    ctx, _ = night(["src/loraham-kiss-tnc"], **KISS_RED)
+    ctx, _ = night(["src/loraham-kiss-tnc", "src/MeshCom-Firmware"], red=LANE,
+                   lane=_junit(test_release_kiss=_marked("kiss"),
+                               test_release_meshcom=_marked("meshcom")))
     doc = yaml.safe_load(RELEASE_YML.read_text())
     assert set(ctx.gh.dispatched[0]) <= set(doc[True]["workflow_dispatch"]["inputs"])
     given = {f"${{{{ inputs.{k} }}}}": v for k, v in ctx.gh.dispatched[0].items()}
@@ -817,7 +862,72 @@ def test_the_release_workflow_takes_every_input_a_retry_is_sent_with(night, monk
         monkeypatch.setenv(name, given.get(value, ""))
     read = cli.Ctx()
     assert (read.retry_of, read.round) == ("100", 1)
-    assert str(read.retry_incident) == ctx.gh.dispatched[0]["retry_incident"]
+    assert read.retry_incident == _attempt(ctx.gh)[1].incident and len(read.retry_incident) == 2
+
+
+# ------------------------------------------------ week after week: renew, prove, thaw
+
+def _release(gh, tmp_path, thaw, run_id="777", tells=()):
+    """The real finalize of a green release that tried `thaw`; its incidents are `tells`."""
+    _released_child(gh, run_id=run_id, retry_incident=list(tells), thaw=thaw)
+    ctx = _NightCtx(tmp_path, gh, run_id)
+    ctx.retry_incident = []
+    assert cli.stage_finalize(ctx) == 0
+    return ctx
+
+
+def test_two_holds_one_renewed_both_proved_leaves_no_issue_and_the_policy_as_it_was(
+        night, tmp_path, monkeypatch):
+    both = ["src/loraham-kiss-tnc", "src/MeshCom-Firmware"]
+    monkeypatch.setattr(cli.up, "today", lambda: "2026-12-14")
+    ctx, _ = night(both, red=LANE, lane=_junit(test_release_kiss=_marked("kiss"),
+                                               test_release_meshcom=_marked("meshcom")))
+    policy = ctx.clone("o/lhpc-release-bot") / "policy.toml"
+    kiss, meshcom = _attempt(ctx.gh)[1].incident
+
+    monkeypatch.setattr(cli.up, "today", lambda: "2026-12-21")          # both expired: kiss again
+    ctx, _ = night(both, run_id="200", **KISS_RED)
+    assert _attempt(ctx.gh, "200")[1].incident == [kiss]
+    assert ctx.gh.dispatched[-1]["retry_of"] == "200"
+    assert policy.read_text().count('held_until = "2026-12-28"') == 1
+    assert _named_by(ctx, kiss) == {both[0]} and _named_by(ctx, meshcom) == {both[1]}
+    _release(ctx.gh, tmp_path, [both[1]])
+    assert _held(policy) == {both[0]} and ctx.gh.issues[meshcom]["state"] == "closed"
+    assert "proved by 0.3.15" in ctx.gh.by_issue[meshcom][-1]
+
+    monkeypatch.setattr(cli.up, "today", lambda: "2026-12-28")
+    _release(ctx.gh, tmp_path, [both[0]], run_id="888")
+    assert policy.read_text() == NIGHT_POLICY
+    assert [n for n, i in ctx.gh.issues.items() if i["state"] == "open"] == []
+
+
+def test_an_input_that_was_not_tried_keeps_its_line_and_the_stacks_issue(night, tmp_path,
+                                                                          monkeypatch):
+    monkeypatch.setattr(cli.up, "today", lambda: "2026-12-14")
+    ctx, _ = night(["src/openhop-core"], red=LANE,
+                   lane=_junit(test_release_meshcore=_marked("meshcore")))
+    [incident] = _attempt(ctx.gh)[1].incident
+    monkeypatch.setattr(cli.up, "today", lambda: "2026-12-21")
+    tried = sorted(MESHCORE - {"src/meshcore-cli"})
+    _release(ctx.gh, tmp_path, tried)
+    assert _named_by(ctx, incident) == {"src/meshcore-cli"}
+    assert ctx.gh.issues[incident]["state"] == "open"
+    _release(ctx.gh, tmp_path, ["src/meshcore-cli", *tried], run_id="888")    # two lines gone
+    assert ctx.gh.issues[incident]["state"] == "closed"
+
+
+def test_every_incident_is_told_of_the_retry_although_one_refuses_the_comment(tmp_path):
+    store = _IssueStore()
+    real = store.comment
+
+    def comment(repo, number, body):
+        if number == 41:
+            raise GitHubError("403: locked")
+        return real(repo, number, body)
+    store.comment = comment
+    _release(store, tmp_path, [], tells=[41, 42, 43])
+    assert {n: [b.startswith("Retry 777: released") for b in said]
+            for n, said in store.by_issue.items()} == {42: [True], 43: [True]}
 
 
 # ------------------------------------------------------------------ resume
@@ -1112,7 +1222,7 @@ def test_a_hold_that_owes_a_retry_keeps_the_attempt_findable():
     """`open_attempts` reads OPEN issues, so an attempt whose retry is not sent stays open:
     closed, recovering it would answer 'no attempt to recover' while the policy holds."""
     from bot.attempt import Attempt
-    owed = Attempt(run_id="100", state="restored", frozen=["src/LoRaHAM_Daemon"], incident=99)
+    owed = Attempt(run_id="100", state="restored", frozen=["src/LoRaHAM_Daemon"], incident=[99])
     assert owed.unresolved, "a written hold without a retry still owes one"
     owed.retry_run = "200"
     assert not owed.unresolved, "once the retry is sent, the parent owes nothing"
@@ -1122,7 +1232,7 @@ def test_an_incident_without_a_written_hold_still_owes():
     """The incident is recorded BEFORE the policy is pushed: a run lost in between leaves an issue
     saying a retry is owed while `frozen` is empty, and that is not settled."""
     from bot.attempt import Attempt
-    assert Attempt(run_id="1", state="restored", incident=99).unresolved
+    assert Attempt(run_id="1", state="restored", incident=[99]).unresolved
 
 
 def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatch):
@@ -1133,7 +1243,7 @@ def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatc
 
     att = Attempt(run_id="100", state="restored", base_sha="b" * 40, candidate_sha="c" * 40,
                   regression=["chat"], moved_keys=["src/LoRaHAM_Daemon"],
-                  frozen=["src/LoRaHAM_Daemon"], incident=99)
+                  frozen=["src/LoRaHAM_Daemon"], incident=[99])
     store = _IssueStore()
     number = store.create_issue(cli.BOT, f"attempt {att.run_id}", att.to_body(),
                                 [cli.LABEL])["number"]
@@ -1153,10 +1263,10 @@ def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatc
 # ------------------------------------------- the interruption permutations of an owed retry
 
 @pytest.mark.parametrize("stopped_at,frozen,incident,retry_run,still_owed", [
-    ("before the incident exists",        [],                 0,  "",    False),
-    ("after the incident, before the push", [],               99, "",    True),
-    ("after the hold was pushed",         ["src/LoRaHAM_Daemon"], 99, "", True),
-    ("after the retry was sent",          ["src/LoRaHAM_Daemon"], 99, "200", False),
+    ("before the incident exists",        [],                 [],   "",    False),
+    ("after the incident, before the push", [],               [99], "",    True),
+    ("after the hold was pushed",         ["src/LoRaHAM_Daemon"], [99], "", True),
+    ("after the retry was sent",          ["src/LoRaHAM_Daemon"], [99], "200", False),
 ])
 def test_where_an_interruption_leaves_the_obligation(stopped_at, frozen, incident, retry_run,
                                                      still_owed):
@@ -1180,7 +1290,7 @@ def _held_parent_store():
     store = _IssueStore()
     parent = Attempt(run_id="100", state="restored", base_sha="b" * 40, candidate_sha="c" * 40,
                      regression=["meshcore"], moved_keys=["src/openhop-core"],
-                     frozen=["src/meshcore-cli", "src/openhop-core"], incident=99,
+                     frozen=["src/meshcore-cli", "src/openhop-core"], incident=[99],
                      evidence="the lane")
     number = store.create_issue(cli.BOT, "attempt 100", parent.to_body(), [cli.LABEL])["number"]
     store.create_issue(cli.BOT, "auto-freeze: meshcore", "held", [af.LABEL])
@@ -1334,15 +1444,14 @@ def test_a_required_case_the_lane_reported_red_is_a_measured_failure(tmp_path):
 # ------------------------------------------------- the repair path, not the happy path
 
 
-def _released_child(store, *, run_id="200", retry_of="100", retry_incident=0,
-                    state="image-published", image_tag="v0.3.15"):
+def _released_child(store, *, run_id="200", retry_of="100", retry_incident=(),
+                    state="image-published", image_tag="v0.3.15", thaw=()):
     """A child that RELEASED; by default it owes nothing, the state `finish` is pointed at."""
     from bot import cli
     child = Attempt(run_id=run_id, retry_of=retry_of, state=state,
                     version="0.3.15", base_sha="b" * 40, candidate_sha="d" * 40,
-                    integration="pr", image_tag=image_tag)
-    if retry_incident:
-        child.retry_incident = retry_incident   # as the plan records it from its dispatch
+                    integration="pr", image_tag=image_tag, thaw=list(thaw))
+    child.retry_incident = list(retry_incident)     # as the plan records it from its dispatch
     number = store.create_issue(cli.BOT, f"attempt {run_id}", child.to_body(), [cli.LABEL])
     return number["number"], child
 
@@ -1359,7 +1468,7 @@ class _FinishCtx(_BuildCtx):
         self.bot_gh = store
         self.run_id = "900"                 # the FINISH run, not the retry
         self.retry_of = ""                  # no retry inputs at all
-        self.retry_incident = 0
+        self.retry_incident = []
         self.attempt_id = attempt_id
 
     # The real lookup, against the fake issue store — the stub in _BuildCtx always returns one
@@ -1501,7 +1610,7 @@ def test_a_hand_run_finish_after_the_parent_closed_still_tells_the_incident(tmp_
 
     cli.stage_finalize(ctx)
 
-    said = [c["body"] for c in store.comments(cli.BOT, parent.incident)]
+    said = [c["body"] for c in store.comments(cli.BOT, *parent.incident)]
     assert any("Retry 200:" in b and "released" in b for b in said), \
         f"the incident must be told although its parent is closed: {said}"
 
@@ -1527,8 +1636,8 @@ def test_an_expiring_hold_is_written_with_its_date_and_renewed_but_a_persons_is_
             'held_until = "2026-10-23"\n') in held
     renewed = af.freeze_edit(held, {"src/openhop-core": "x", "src/meshcore-cli": "x"}, "R2",
                              until="2026-10-30")
-    assert 'held_until = "2026-10-30"' in renewed and "R2" not in renewed
-    assert renewed.count("held_until") == 1          # the person's freeze got no date
+    assert 'freeze = "R2 \\u2014 x"\nheld_until = "2026-10-30"\n' in renewed
+    assert renewed.count("held_until") == 1 and "a person's hold" in renewed
 
 
 def test_a_thaw_removes_only_a_bot_hold():
@@ -1551,7 +1660,7 @@ class _ThawCtx(FakeCtx):
         return self._tmp / "lhpc-release-bot"
 
 
-def test_a_green_release_that_moved_an_expired_hold_thaws_it_and_closes_its_incident(
+def test_a_green_release_that_tried_an_expired_hold_thaws_it_and_closes_its_incident(
         tmp_path, monkeypatch):
     from bot import cli, upstream
     monkeypatch.setattr(upstream, "today", lambda: "2026-10-23")
@@ -1559,7 +1668,7 @@ def test_a_green_release_that_moved_an_expired_hold_thaws_it_and_closes_its_inci
     policy = af.freeze_edit(PTEXT, {"src/openhop-core": "holds meshcore"},
                             "see https://github.com/x/y/issues/62", until="2026-10-23")
     ctx = _ThawCtx(tmp_path, policy)
-    cli._thaw_proved(ctx, _att(state="complete", moved_keys=["src/openhop-core"]))
+    cli._thaw_proved(ctx, _att(state="complete", thaw=["src/openhop-core"]))
     assert (tmp_path / "lhpc-release-bot" / "policy.toml").read_text() == PTEXT
     assert ctx.closed == [(62, "closed")]
 
@@ -1580,13 +1689,13 @@ def test_a_thaw_whose_policy_write_fails_reports_and_never_raises(tmp_path, monk
     ctx, _ = _expired(tmp_path, monkeypatch)
     monkeypatch.setattr(cli.Path, "write_text",
                         lambda *a, **k: (_ for _ in ()).throw(OSError("read-only file system")))
-    cli._thaw_proved(ctx, _att(state="complete", moved_keys=["src/openhop-core"]))
+    cli._thaw_proved(ctx, _att(state="complete", thaw=["src/openhop-core"]))
     assert any("could not be thawed (read-only file system)" in s for s in ctx.summaries)
 
 
 def test_an_incident_that_cannot_be_closed_keeps_its_hold_line_for_the_next_release(
         tmp_path, monkeypatch):
-    """An open incident and its policy line go together, so the next release that moves the
+    """An open incident and its policy line go together, so the next release that tries the
     input can still find the incident and close it."""
     from bot import cli
     ctx, policy = _expired(tmp_path, monkeypatch)
@@ -1594,7 +1703,7 @@ def test_an_incident_that_cannot_be_closed_keeps_its_hold_line_for_the_next_rele
     def refuse(repo, n, **f):
         raise cli.GitHubError("PATCH /issues/62 -> 502")
     ctx.gh.update_issue = refuse
-    cli._thaw_proved(ctx, _att(state="complete", moved_keys=["src/openhop-core"]))
+    cli._thaw_proved(ctx, _att(state="complete", thaw=["src/openhop-core"]))
     assert (tmp_path / "lhpc-release-bot" / "policy.toml").read_text() == policy
     assert any("nothing was thawed" in s for s in ctx.summaries)
 

@@ -125,18 +125,15 @@ def failure_issue(*, stage: str, run_url: str, attempt, findings, observed: str,
     return title, "\n".join(body)
 
 
-def incident(att, keys: dict, run_url: str, until: str = "") -> str:
-    """The body of an automatic-freeze incident: what is held, why, and how to lift it.
-
-    It has to answer one question weeks later — is this still needed? — so it names the rejected
-    candidate as well as the retained one, and says plainly that nothing here expires. A newer
-    upstream release is not evidence that the problem is fixed.
-    """
+def incident(att, stack: str, keys: dict, run_url: str, until: str) -> str:
+    """The body of one stack's automatic-freeze incident: what is held, why, until when, and how to
+    lift it. It names the rejected candidate as well as the retained one, because it is read weeks
+    later to ask whether the hold is still needed."""
     rows = ["| held input | why |", "|---|---|"]
     rows += [f"| `{k}` | {v} |" for k, v in sorted(keys.items())]
     return "\n".join([
-        f"**{', '.join(att.regression)}** failed on candidate `{att.candidate_sha[:9]}` and is "
-        f"held at the composition released as {att.base_sha[:9]}.",
+        f"**{stack}** is held at the composition released as {att.base_sha[:9]}: the failure of "
+        f"candidate `{att.candidate_sha[:9]}` points to it.",
         "",
         f"- attribution: {att.evidence or 'the release lane'}",
         f"- the run that stopped: {run_url}",
@@ -150,12 +147,9 @@ def incident(att, keys: dict, run_url: str, until: str = "") -> str:
         "prove every stack — including the held one — before anything is published. Whether it "
         "was actually dispatched is appended below; nothing above this line asserts it.",
         "",
-        (f"**The hold expires on {until}** (`held_until`). From then on the held inputs move "
-         f"again and the next run proves them: a green release that moved them deletes the hold "
-         f"and closes this issue; a red that names the stack again renews it for another week, and "
-         f"any other red leaves it expired. To lift it sooner, delete its "
-         f"`freeze` and `held_until` lines from `policy.toml`." if until else
-         "**This does not expire.** Neither a newer upstream release nor closing this issue lifts "
-         "it. When the upstream fix is verified, delete the `freeze` lines named above from "
-         "`policy.toml` and let the next run prove the result."),
+        f"**The hold expires on {until}** (`held_until`). From then on the held inputs move again "
+        f"and the next run proves them: a green release that tried them deletes the hold and "
+        f"closes this issue; a red that points to the stack again renews it for another week, and any "
+        f"other red leaves it expired. To lift it sooner, delete its `freeze` and `held_until` "
+        f"lines from `policy.toml`.",
     ])

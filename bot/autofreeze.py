@@ -151,7 +151,7 @@ def decide(attributed, moved_keys, manifest_text: str, policy: dict,
 def freeze_edit(policy_text: str, keys: dict, reason: str, until: str = "") -> str:
     """`policy.toml` with a `freeze` added under each key that has none.
 
-    Existing freeze reasons survive. An expiring hold may have its date renewed.
+    A person's freeze survives; an expiring hold of this bot's own gets the new reason and date.
     The edited TOML is parsed to verify that each requested hold is in its own
     entry and its tracking rule is unchanged.
     """
@@ -168,14 +168,10 @@ def freeze_edit(policy_text: str, keys: dict, reason: str, until: str = "") -> s
         end = len(text) if end is None else end.start()
         block = text[start:end]
         if re.search(r"^freeze\s*=", block, re.M):
-            # A hold somebody else wrote stays exactly as it is. Only an expiring hold of this
-            # bot's own (one that carries `held_until`) is renewed when it is written again.
-            old_until = re.search(r"^held_until\s*=.*$", block, re.M)
-            if until and old_until:
-                block = block[:old_until.start()] + f'held_until = "{until}"' \
-                    + block[old_until.end():]
-                text = text[:start] + block + text[end:]
-            continue
+            if not until or not re.search(r"^held_until\s*=", block, re.M):
+                continue                    # a hold somebody else wrote stays exactly as it is
+            kept = re.sub(r"^(freeze|held_until)\s*=.*\n", "", block, flags=re.M)
+            text, block = text[:start] + kept + text[end:], kept
         # json.dumps produces a TOML-compatible basic string, so a quote or a backslash in the
         # reason cannot end the value early and leave a file that does not parse.
         line = f"freeze = {json.dumps(f'{reason} — {keys[key]}')}\n"
@@ -237,17 +233,14 @@ def _verify_edit(before_text: str, after_text: str, keys: dict) -> None:
             raise ValueError(f"the edit changed what {key} tracks")
 
 
-def incident_title(stacks) -> str:
-    return "auto-freeze: " + ", ".join(sorted(stacks))
+def incident_title(stack: str) -> str:
+    return f"auto-freeze: {stack}"
 
 
-def already_open(issues, stacks) -> int:
-    """The number of the open incident for exactly these stacks, or 0.
-
-    Deduplicated by the held group, so a stack that fails again next week updates one incident
-    instead of opening another every Monday.
-    """
-    want = incident_title(stacks)
+def already_open(issues, stack: str) -> int:
+    """The number of this stack's open incident, or 0: a stack that fails again next week updates
+    it instead of opening another every Monday."""
+    want = incident_title(stack)
     for issue in issues:
         if issue.get("title", "").strip() == want:
             return int(issue.get("number", 0))

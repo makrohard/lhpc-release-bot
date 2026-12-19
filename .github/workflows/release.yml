@@ -35,7 +35,7 @@ on:
         required: false
         default: ""
       retry_incident:
-        description: "the auto-freeze incident that retry reports to; set with retry_of"
+        description: "the auto-freeze incidents that retry reports to, comma-separated; set with retry_of"
         required: false
         default: ""
       round:

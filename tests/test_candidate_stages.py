@@ -60,7 +60,7 @@ def origin(tmp_path):
 
 
 class _Ctx:
-    token, retry_of, retry_incident, run_id, attempt_id = "t" * 20, "", 0, "5000", "5000"
+    token, retry_of, retry_incident, run_id, attempt_id = "t" * 20, "", [], "5000", "5000"
     round = 0
 
     def __init__(self, origin: Path, work: Path, mode="full", att=None):
@@ -171,7 +171,7 @@ def _retry_run(origin, tmp_path, monkeypatch, found):
     work = tmp_path / "plan"
     work.mkdir()
     ctx = _Ctx(origin, work)
-    ctx.retry_of, ctx.retry_incident, ctx.round, ctx.said, ctx.run_url = "100", 42, 2, [], "u"
+    ctx.retry_of, ctx.retry_incident, ctx.round, ctx.said, ctx.run_url = "100", [42], 2, [], "u"
     ctx.comment = lambda repo, number, body: ctx.said.append((number, body))
     ctx.comments = lambda repo, number: [{"body": b, "user": {"login": "github-actions[bot]"}}
                                          for n, b in ctx.said if n == number]
@@ -218,10 +218,26 @@ def test_a_planned_retry_remembers_the_incident_it_answers_for(origin, tmp_path,
     told = []
 
     class Bare:                                 # a run with no retry inputs
-        retry_of, retry_incident, run_id = "", 0, "900"
+        retry_of, retry_incident, run_id = "", [], "900"
         bot_gh = type("Gh", (), {"comment": lambda s, repo, n, body: told.append((n, body))})()
     cli.report_retry_outcome(Bare(), "released", record)
     assert told == [(42, "Retry 5000: released")]
+
+
+def test_the_plan_records_which_expired_holds_a_green_release_proves(origin, tmp_path, monkeypatch):
+    """Those whose input moves or is really at its pin. One kept back was not tried, one still held
+    was not either, and one without a hold has nothing to thaw."""
+    found = [*MOVES, *(Finding(key=f"src/{status}", track="tip", status=status, current="a" * 40)
+                       for status in ("at-pin", "skipped", "frozen", "manual"))]
+    policy = {"source": {f.key: {"track": "tip", "freeze": "x", "held_until": "2026-12-21"}
+                         for f in found if f is not MOVES[1]}, "extra": {}}
+    policy["source"]["src/frozen"]["held_until"] = "2026-12-28"
+    monkeypatch.setattr(cli.up, "today", lambda: "2026-12-21")
+    monkeypatch.setattr(cli.up, "load_policy", lambda p: policy)
+    ctx = _retry_run(origin, tmp_path, monkeypatch, found)
+    assert cli.stage_plan(ctx) == 0
+    moved = [f.key for f in MOVES if f is not MOVES[1]]
+    assert Attempt.from_body(ctx.att.to_body()).thaw == sorted([*moved, "src/at-pin"])
 
 
 def test_a_retry_whose_parent_is_still_open_stops_and_names_it_for_recovery(origin, tmp_path,
@@ -229,7 +245,7 @@ def test_a_retry_whose_parent_is_still_open_stops_and_names_it_for_recovery(orig
     """The reply to its dispatch was lost, so the parent's recovery sends another retry; two would
     put the same candidate through twice."""
     ctx = _retry_run(origin, tmp_path, monkeypatch, MOVES)
-    parent = Attempt(run_id="100", state="restored", frozen=["src/held"], incident=42)
+    parent = Attempt(run_id="100", state="restored", frozen=["src/held"], incident=[42])
     outs = {}
     ctx.open_attempts, ctx.out = lambda: [(7, parent)], outs.update
     with pytest.raises(cli.Stop) as stop:

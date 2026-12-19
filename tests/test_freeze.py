@@ -122,6 +122,20 @@ def test_a_bot_hold_holds_until_its_date_and_then_the_pin_moves_again(monkeypatc
     assert examine(src(A), rule, FakeRemote([A, B])).moves is not frozen
 
 
+@pytest.mark.parametrize("written", ["2026-12-14", "2026-12-15", "2026-12-17", "2026-12-20"],
+                         ids=["monday", "tuesday", "thursday", "sunday"])
+def test_a_hold_lasts_to_the_end_of_sunday_whatever_day_it_is_written(monkeypatch, written):
+    """The next Monday's scheduled run tries the input again, also after a night that ended on
+    Tuesday."""
+    from bot import upstream
+    from bot.cli import _hold_until
+    monkeypatch.setattr(upstream, "today", lambda: written)
+    rule = {"track": "tip", "freeze": HELD, "held_until": _hold_until()}
+    for day, held in ((written, True), ("2026-12-20", True), ("2026-12-21", False)):
+        monkeypatch.setattr(upstream, "today", lambda day=day: day)
+        assert (freeze_of(rule, "src/x")[0] == HELD) is held, day
+
+
 def test_a_persons_freeze_never_expires(monkeypatch):
     from bot import upstream
     monkeypatch.setattr(upstream, "today", lambda: "2099-01-01")

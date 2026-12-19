@@ -241,7 +241,7 @@ def _tagged_plan(tmp_path, monkeypatch, tags, on_main=True, declared="0.12.10", 
     lhpc, ctx = _plan_ctx(tmp_path, monkeypatch)
     ctx.retry_of, ctx.mode = retry_of, mode
     if retry_of:
-        ctx.retry_incident = 77
+        ctx.retry_incident = [77]
     for title in issues:                                   # issues open before the run
         ctx.create_issue("bot", title, "", ["degraded"])
     head = cli.git("rev-parse", "HEAD", cwd=lhpc)

@@ -75,13 +75,14 @@ class Attempt:
     # Which stack the failure NAMED, if any, and what was held for it. The failing stage records
     # `regression` and `evidence`; recovery, once the index is confirmed back, records the hold.
     moved_keys: list = field(default_factory=list)       # policy keys this run set out to move
+    thaw: list = field(default_factory=list)             # expired holds a green release proves
     regression: list = field(default_factory=list)       # stack ids the evidence blamed
     evidence: str = ""                                   # where that attribution came from
     frozen: list = field(default_factory=list)           # policy keys the hold covers
-    incident: int = 0           # the auto-freeze issue
+    incident: list = field(default_factory=list)         # the auto-freeze issues, one per stack
     retry_run: str = ""         # what settled the hold: the retry's run id, or "none: <why>"
     retry_of: str = ""          # the parent run id, when this run is a retry
-    retry_incident: int = 0     # the parent's incident, as this retry's dispatch named it
+    retry_incident: list = field(default_factory=list)   # the parent's, as this retry was sent them
     round: int = 0              # this retry's place in its chain; 0 = the first run
     # The controller ref this attempt was planned from ("main" for every real release). Recorded,
     # not re-read from the environment nor derived from SHAs: a rehearsal stays one whoever
@@ -186,7 +187,11 @@ class Attempt:
         if not m:
             return None
         try:
-            att = cls(**json.loads(m.group(1)))
+            record = dict(json.loads(m.group(1)))
+            for name in ("incident", "retry_incident"):     # one number before the issue per stack
+                if isinstance(record.get(name), int):
+                    record[name] = [record[name]] if record[name] else []
+            att = cls(**record)
         except (ValueError, TypeError) as exc:
             raise Unreadable(f"an attempt record could not be read ({exc})") from None
         att.validate()

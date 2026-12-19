@@ -156,7 +156,7 @@ def test_a_retry_comment_keeps_a_fenced_stop_text_in_its_fence(monkeypatch, tmp_
             posted.append(body)
 
     class C:
-        run_id, retry_of, retry_incident, bot_gh, work = "1001", "100", 42, Gh(), tmp_path / "work"
+        run_id, retry_of, retry_incident, bot_gh, work = "1001", "100", [42], Gh(), tmp_path / "work"
     monkeypatch.setattr(cli, "Ctx", C)
     monkeypatch.setattr(cli, "_report_stop", lambda ctx, stop: False)
 
@@ -179,7 +179,7 @@ def test_an_unreadable_record_still_tells_the_retrys_incident(monkeypatch, tmp_p
             posted.append((number, body))
 
     class C:
-        run_id, retry_of, retry_incident, bot_gh, work = "1001", "100", 42, Gh(), tmp_path / "work"
+        run_id, retry_of, retry_incident, bot_gh, work = "1001", "100", [42], Gh(), tmp_path / "work"
     monkeypatch.setattr(cli, "Ctx", C)
     # Isolate incident reporting from the separate stop-report delivery.
     monkeypatch.setattr(cli, "_report_stop", lambda ctx, stop: False)
