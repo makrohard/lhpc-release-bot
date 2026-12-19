@@ -31,11 +31,15 @@ on:
         required: false
         default: ""
       retry_of:
-        description: "set by an automatic freeze on the ONE retry it dispatches; not for manual use"
+        description: "set by an automatic freeze on the retry it dispatches; not for manual use"
         required: false
         default: ""
       retry_incident:
-        description: "the auto-freeze incident that retry answers for; set with retry_of"
+        description: "the auto-freeze incident that retry reports to; set with retry_of"
+        required: false
+        default: ""
+      round:
+        description: "which retry of its chain this is (1 to 3); set with retry_of"
         required: false
         default: ""
       lhpc_ref:
@@ -55,6 +59,7 @@ env:
   MODE: ${{ inputs.mode || 'full' }}
   RETRY_OF: ${{ inputs.retry_of }}
   RETRY_INCIDENT: ${{ inputs.retry_incident }}
+  RETRY_ROUND: ${{ inputs.round }}
   # Empty for every real release: the plan then bases the attempt on `main`. The release stage
   # pushes to `main` regardless and refuses when `main` is not the commit it captured, so a run
   # based on anything else can prove a freeze and can never publish.
@@ -110,9 +115,10 @@ jobs:
       && ((inputs.mode || 'full') == 'full' || inputs.mode == 'watch-only'
       || inputs.mode == 'dry-run') }}
     runs-on: ubuntu-latest
-    # The plan took at most 83 s in its last 36 runs, with LHPC's Python-pin checks, which now
-    # run in `pins`. 35 holds it with room, so a hung call ends as the plan's own Stop.
-    timeout-minutes: 35
+    # A first run's plan took at most 83 s in its last 36 runs: 35 holds it with room, so a hung
+    # call ends as the plan's own Stop. A retry with nothing left to move proves the held baseline
+    # in here (65 to 77 min), so it gets what `prove` has.
+    timeout-minutes: ${{ inputs.round && 300 || 35 }}
     permissions:
       contents: read
       issues: write
@@ -297,11 +303,11 @@ jobs:
       || needs.release.result == 'failure' || needs.release.result == 'cancelled') }}
     runs-on: ubuntu-latest
     # An automatic freeze happens at the END of a confirmed recovery, so this job is the only
-    # one that writes `policy.toml` and dispatches the single retry. Narrow, and only here.
+    # one that writes `policy.toml` and dispatches a retry. Narrow, and only here.
     permissions:
       contents: write           # the one-line freeze in policy.toml
       issues: write             # the attempt record and the incident
-      actions: write            # the ONE retry dispatch
+      actions: write            # the retry dispatch
     # Settling the writers and then waiting for the rollback are two bounded waits of their own.
     timeout-minutes: 150
     env:

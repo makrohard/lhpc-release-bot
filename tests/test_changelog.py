@@ -239,12 +239,11 @@ def _tagged_plan(tmp_path, monkeypatch, tags, on_main=True, declared="0.12.10", 
     from bot import pins_check as pc
     from tests.test_pins_check import _plan_ctx
     lhpc, ctx = _plan_ctx(tmp_path, monkeypatch)
-    ctx.retry_of, ctx.claims, ctx.mode = retry_of, [], mode
+    ctx.retry_of, ctx.mode = retry_of, mode
     if retry_of:
         ctx.retry_incident = 77
     for title in issues:                                   # issues open before the run
         ctx.create_issue("bot", title, "", ["degraded"])
-    monkeypatch.setattr(cli, "_claim_the_retry", lambda c: c.claims.append(c.retry_of))
     head = cli.git("rev-parse", "HEAD", cwd=lhpc)
     tags = {k: head if v == "MAIN" else v for k, v in tags.items()}
     ctx.ref = lambda repo, ref: tags.get(ref.removeprefix("tags/"), "") if ref.startswith(
@@ -303,12 +302,9 @@ def test_main_tagged_on_itself_or_an_ancestor_goes_on_to_prepare(tmp_path, monke
     assert stop.stage == "prepare" and "reached prepare" in stop.observed
 
 
-def test_a_retry_whose_move_cannot_be_released_does_not_spend_its_claim(tmp_path, monkeypatch):
-    """A hold is owed ONE retry. Validation comes before the claim (the plan's own rule), so a
-    retry child held by the version check leaves the claim for the run that can use it, and
-    tells its incident why instead of leaving it awaiting the claim."""
+def test_a_retry_whose_move_cannot_be_released_tells_its_incident_why(tmp_path, monkeypatch):
     outcome, ctx = _tagged_plan(tmp_path, monkeypatch, {}, retry_of="4000")
-    assert outcome == 0 and _held(ctx) and ctx.claims == []
+    assert outcome == 0 and _held(ctx)
     [(incident, said)] = ctx.posted
     assert incident == 77 and said.startswith("Retry 5000: held at plan — ")
     assert "there is no tag v0.12.10" in said

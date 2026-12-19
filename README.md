@@ -101,7 +101,7 @@ proved.
 
 A run the bot waits on (controller CI, test lab, binary build, image build) whose first attempt is red only because a job lost its runner has its failed jobs re-run once, within the same time bound, and the second attempt is the one judged. Runner loss is what GitHub itself annotates on the job — "The runner has received a shutdown signal", "lost communication with the server" or "was not acquired by Runner" — and every other failed job must `needs` a lost one, directly or through other jobs (read from the run's own workflow file at its commit), and have started after it ended. The attempt issue notes the re-run. Any other red, a workflow file that cannot be read, too little time left, and a runner lost on any later attempt are judged as they are. In the test lab's `release-verify` and `slow-build` jobs (the two that write a JUnit), a job whose every failure carries the lanes' typed line `EXTERNAL-UNAVAILABLE what=<token>` — and no `STACK-REGRESSION` — failed on an external transfer, not on the candidate: its failed jobs are re-run after waits of 0, 1, 2, 5 and 10 minutes, at most five re-runs of either kind in one wait (six attempts), each only while the time left covers its wait plus the last attempt's duration. If the transfer is still unavailable after that, the release stops as `unproven, external`: that red names no stack, the next scheduled run tries again, and a `degraded gate: <job>` issue tracks it. A red `testlab` job, CI, or a transfer that failed before the JUnit was written is judged as an ordinary red (the lanes retry their own downloads first). Evidence read from the re-run's artifacts is the second attempt's own upload, or one from a carried-over job that finished before any failed job started; anything else reads as absent.
 
-When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history newer controllers read); in `index-v3.json` nothing is restored: an entry of a new composition stays (only a controller with exactly those pins selects it), and a rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and retries once — see [Freeze a pin](#freeze-a-pin).
+When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history newer controllers read); in `index-v3.json` nothing is restored: an entry of a new composition stays (only a controller with exactly those pins selects it), and a rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
 
 The order is forced by the proof: the aarch64 test lab installs MeshCom and Meshtastic from the
 published index, so the candidate binaries have to be live before the lane can run. Between that
@@ -185,7 +185,7 @@ writes itself carry `held_until` (below).
 ### When the bot freezes one itself
 
 When the proof of a candidate fails and the failure names a stack that moved an input in this run,
-the bot holds that stack, opens an incident and retries once with everything else still
+the bot holds that stack, opens an incident and retries the release with everything else still
 advancing. Several named stacks are held together. What names a stack:
 
 | red | stack |
@@ -209,14 +209,20 @@ job) counts as an ordinary red.
 One fault can turn the cases of several stacks red, so the bot may hold an innocent stack. Nothing
 untested is released by that: the stack stays at its last proven pins until the hold ends.
 
-It also refuses when the policy moved underneath it: that stops the chain rather than overwriting
-somebody's edit.
+When `policy.toml` was edited at the same moment, it never overwrites that edit: the run stops, and
+the recovery of the next full run writes the hold and sends the retry.
 
 What it does, in order: recover the attempt and confirm the binary index is back, open or update
-one incident labelled `auto-freeze`, write the holds into `policy.toml` on `main`, then dispatch
-exactly one retry. The retry cannot retry — a chain would peel stacks off one at a time until
-something passed. The incident carries the rejected candidate, the retained one and the retry
-link, and it does not block later releases, because by then the attempt is settled.
+one incident labelled `auto-freeze`, write the holds into `policy.toml` on `main`, dispatch the
+retry, and close the attempt. The incident carries the rejected candidate, the retained one and the
+retry link.
+
+**A retry is an ordinary full run** that plans from the current `main` and knows its place in the
+chain (the `round` input). When another stack fails in it, that one is held the same way and the next
+retry follows, up to three; the failure of the third holds nothing more and stops with the report.
+When nothing is left to move, the retry proves the held versions as they stand and releases nothing.
+When a hold cannot be followed by a retry, the incident, or the failure report if there is no incident
+yet, stays open and says why.
 
 Every hold the bot writes carries `held_until`, seven days later. Until then it holds; from that
 date the input moves again and the next run proves it. A green release that moved it deletes the
@@ -224,13 +230,8 @@ date the input moves again and the next run proves it. A green release that move
 again renews the date, and any other red leaves it expired. To
 lift it sooner, delete both lines, as with any other hold.
 
-**Close the incident when you thaw, not later.** A hold and its incident are two pieces of state,
-and deleting the `freeze` lines without closing the issue leaves a trap that fires on the NEXT
-freeze rather than on the edit that caused it: an automatic freeze updates the open `auto-freeze`
-incident instead of opening a fresh one, and that issue still carries the claim comment from the
-retry the previous hold already spent. The new retry then reads a claim that is not its own and
-stands down — *"run … already claimed this retry"* — dying at `plan` for a reason that has nothing
-to do with the stack it was sent to prove.
+When you thaw by hand, close the incident too: the next hold of the same stacks would otherwise be
+written into it.
 
 ## Running it, pausing it, retrying it
 
@@ -257,7 +258,7 @@ is a `degraded web: <key>` issue (`web/index`, `web/upstream`, `web/dev`, `web/s
 There is one further input, `lhpc_ref`, and it is **not** for ordinary use. It names the
 controller ref an attempt is planned from; empty — which is every real release — means `main`. It
 exists so the automatic freeze can be rehearsed against a composition that may be moved and
-broken without touching `main` or an upstream default branch. The one retry inherits it.
+broken without touching `main` or an upstream default branch. A retry inherits it.
 
 Such an attempt publishes **nothing**, and that is enforced in three places rather than argued:
 the plan refuses a rehearsal whose moves would republish any binary, before dispatching anything;
@@ -326,43 +327,25 @@ it fall back to proving the held composition once and publishing nothing, becaus
 nothing to release: the manifest already IS the last known-working composition.
 
 That fallback reports one of three answers, and the difference matters. **passed** and **failed**
-are both measurements, and either settles the retry — what changes is what you do next, not who
-owes the work. **unproven** is neither, and it takes PRECEDENCE over how red the evidence looks:
+are both measurements; what changes is what you do next. **unproven** is neither, and it takes PRECEDENCE over how red the evidence looks:
 the lane could not be reached, its artifact was not there, its JUnit would not parse, the
 candidate's case list could not be read, the run was cancelled or timed out, the run that came
 back was not the one dispatched, or the baseline ref moved while the proof was in flight. Any of
 those means nothing about the composition was measured — even if the evidence in front of it is
-failing — so nothing is concluded, the retry stays owed, and the run stops saying so. Only a
-trustworthy run that actually measured a failure is **failed**. A missing artifact is an
+failing — so nothing is concluded, and the run stops saying so. Only a trustworthy run that
+actually measured a failure is **failed**. A missing artifact is an
 infrastructure fault, and it must never be reported as a broken upstream.
 
-**An attempt that wrote a hold stays open until its retry is SETTLED** — not until it is claimed.
-Recovery restores the index and deletes the branch, but keeps the issue open: `attempt` issues are
-looked up by OPEN state, so a closed one would answer "no attempt to recover" while the policy
-still carries the hold. The summary says so, and the issue keeps blocking unrelated releases —
-except the one retry it is owed, which is allowed past its own parent and nothing else's.
+**An attempt that wrote a hold stays open until its retry is sent**, or is refused for good. Recovery
+restores the index and deletes the branch, but a job lost before the retry went out leaves the issue
+open, and it blocks every later release. The next full run finds it, stops, and its recovery sends the
+retry and closes the attempt. So does `recover` with that attempt's id. If the reply to the dispatch
+was lost, the retry that did start is stopped the same way and another one takes its place.
 
-**A claim is not a settlement.** The claim only records that a child took the work; the parent is
-settled when that child's own outcome is KNOWN — it released with the hold in place, or it proved
-the held composition and measured a result. A child that is cancelled or stops halfway leaves the
-obligation exactly where it was, deliberately: otherwise a child cancelled one second after
-claiming would drop the retry silently and nobody would be answerable for it. The cost is that
-such a case ends with a person closing the parent, which is the right party to decide. If no
-retry ever runs, close it by hand once you have decided what to do with the hold (the incident
-names the `freeze` lines to delete).
-
-Two ways that obligation ends other than a green retry:
-
-- **the retry crashes.** One hold gets one retry, and a crashed child has spent it: no other run
-  may claim that incident. `recover` on the PARENT is the way out — it reconciles the child that
-  did claim, settles the parent and stops it blocking. The hold itself stands until you thaw it.
-- **the retry releases but `finalize` does not run** (cancelled, or skipped). Run
-  **`finish` on the CHILD** — the attempt that released, whose id is in the incident and in the
-  parent's record. Not on the parent: the parent was restored and released nothing, and `finish`
-  refuses it for that reason, because pointing a repair at a rejected candidate would integrate
-  and tag something no release stands behind. Finishing the child re-runs what is missing, closes
-  it, and settles the parent with the child's own identity — you do not have to reconstruct the
-  automatic dispatch's retry inputs, and the finish run's own id is never recorded as the retry.
+After that the retry answers for itself, like any other full run: one that fails is recovered and
+reported, and one that released but still owes `dev` or an image is finished with `finish` and its own
+id. GitHub keeps one waiting run per workflow group, so a retry that waits is dropped when another run
+of this workflow is queued; the hold stands, and the next Monday tries again.
 
 Recovery settles before it restores. A rollback that raced a publisher still running would be
 undone by it a minute later, so a writer that will not stop keeps the attempt open instead. A

@@ -279,7 +279,7 @@ def test_a_finish_dispatch_that_may_have_been_accepted_keeps_its_claim(said):
 # ---- one unreachable upstream does not stop the others from moving ----
 
 class _Reached(Exception):
-    """Raised where the plan goes on to claim and build: it got past the fault gate."""
+    """Raised where the plan goes on to edit the manifest: it got past the fault gate."""
 
 
 def test_an_unreachable_source_beside_a_move_is_reported_and_the_plan_goes_on(tmp_path,
@@ -303,12 +303,12 @@ def test_an_unreachable_source_beside_a_move_is_reported_and_the_plan_goes_on(tm
     def note(ctx, kind, seen, examined):
         ctx.degraded.append((kind, sorted(seen), sorted(examined)))
     monkeypatch.setattr(cli, "_degraded", note, raising=False)       # absent before the change
-    monkeypatch.setattr(cli, "_check_parent", lambda ctx, frozen: (_ for _ in ()).throw(_Reached))
     ctx = _PlanCtx(_owing(state="complete"))
     ctx.degraded = []
     ctx.clone = lambda repo, ref="", token="": tmp_path / "loraham-pi-control"
     ctx.ref = lambda repo, ref: "d" * 40
     run_pins_job(ctx, monkeypatch, tmp_path / "loraham-pi-control")
+    monkeypatch.setattr(cli, "_edit", lambda *a, **k: (_ for _ in ()).throw(_Reached))
     with pytest.raises(_Reached):
         cli.stage_plan(ctx)
     assert any("Not reachable this run" in s and "`src/a`" in s for s in ctx.summaries)

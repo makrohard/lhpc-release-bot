@@ -28,25 +28,6 @@ REGRESSION = re.compile(r"STACK-REGRESSION stack=(?P<stack>[a-z0-9][a-z0-9_-]*) 
 LABEL = "auto-freeze"
 
 
-# The child claims its work by commenting this on the incident, BEFORE it mutates anything.
-# A parent cannot tell a dispatch that was never sent from one whose reply was lost, so it does
-# not try: it asks the incident whether a child has claimed the retry, and only one can.
-CLAIM = "auto-freeze-claim: run "
-# The account the workflow's GITHUB_TOKEN writes as, which posts every claim (`ctx.bot_gh`). The
-# repo is public: anybody may comment, and a report may quote a claim; neither is one.
-CLAIMER = "github-actions[bot]"
-
-
-def claimed_by(comments) -> str:
-    """The run id that claimed this incident's retry, or "": the first comment by CLAIMER that
-    starts with CLAIM and a run id."""
-    for c in comments:
-        m = re.match(re.escape(CLAIM) + r"(\d+)(?!\S)", c.get("body") or "")
-        if m and (c.get("user") or {}).get("login") == CLAIMER:
-            return m[1]
-    return ""
-
-
 class Unholdable(RuntimeError):
     """A stack cannot be held, for a reason that is about the source rather than the failure."""
 

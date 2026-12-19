@@ -529,7 +529,7 @@ def test_a_check_that_cannot_judge_fails_closed(tmp_path, what):
 class _PlanCtx:
     """What `stage_plan` reaches for up to `prepare`, in `full` mode."""
     token, mode, retry_of, run_id = "t" * 20, "full", "", "5000"
-    retry_incident, run_url = 0, "https://github.com/o/bot/actions/runs/5000"
+    retry_incident, round, run_url = 0, 0, "https://github.com/o/bot/actions/runs/5000"
 
     def __init__(self, lhpc: Path):
         self.lhpc, self.summaries, self.saved, self.outs = lhpc, [], [], []
@@ -616,8 +616,6 @@ def _plan_ctx(tmp: Path, monkeypatch):
                        candidate=SHA, remote="https://example.invalid/cli.git")
     monkeypatch.setattr(cli, "_findings",
                         lambda ctx, text, policy, dev="", lhpc=None, lock_of=None: ([moved], {}))
-    monkeypatch.setattr(cli, "_check_parent", lambda ctx, frozen: None)
-    monkeypatch.setattr(cli, "_claim_the_retry", lambda ctx: None)
     monkeypatch.setattr(pc, "check_lock", lambda lhpc_, **kw: "requirements.txt is current.")
     return lhpc, _PlanCtx(lhpc)
 

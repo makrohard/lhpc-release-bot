@@ -79,9 +79,10 @@ class Attempt:
     evidence: str = ""                                   # where that attribution came from
     frozen: list = field(default_factory=list)           # policy keys the hold covers
     incident: int = 0           # the auto-freeze issue
-    retry_run: str = ""         # the ONE retry run: its claim on the incident, or its result
-    retry_of: str = ""          # the parent run id, when this run IS the one retry
-    retry_incident: int = 0     # the parent's incident this retry claimed (its dispatch input)
+    retry_run: str = ""         # what settled the hold: the retry's run id, or "none: <why>"
+    retry_of: str = ""          # the parent run id, when this run is a retry
+    retry_incident: int = 0     # the parent's incident, as this retry's dispatch named it
+    round: int = 0              # this retry's place in its chain; 0 = the first run
     # The controller ref this attempt was planned from ("main" for every real release). Recorded,
     # not re-read from the environment nor derived from SHAs: a rehearsal stays one whoever
     # re-enters it, even when its branch points at main's commit.

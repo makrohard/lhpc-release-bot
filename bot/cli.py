@@ -150,13 +150,11 @@ class Ctx:
         self.gh = GitHub(self.token)
         self.bot_gh = GitHub(self.bot_token or self.token)
         self.mode = os.environ.get("MODE", "full")
-        # Set only on the ONE child an automatic freeze dispatches. Its presence is what stops a
-        # retry from retrying: a chain that could freeze again would peel stacks off one at a
-        # time until something passed, which is not a release anybody asked for.
+        # Set only on a retry, by the recovery that wrote its hold: which attempt it follows, the
+        # incident it reports to, and its place in the night's chain (0 = no retry; LAST_ROUND).
         self.retry_of = os.environ.get("RETRY_OF", "")
-        # The incident this run must claim and report back to. Passed by the parent that
-        # dispatched it, so a child never has to guess which hold it is answering for.
         self.retry_incident = int(os.environ.get("RETRY_INCIDENT") or 0)
+        self.round = int(os.environ.get("RETRY_ROUND") or 0)
         self.run_id = os.environ.get("GITHUB_RUN_ID", "local")
         self.run_url = (f"https://github.com/{BOT}/actions/runs/{self.run_id}"
                         if self.run_id != "local" else "(local run)")
@@ -529,17 +527,6 @@ def stage_pins(ctx: Ctx) -> int:
     return 0
 
 
-def blocking_attempts(open_attempts, retry_of: str) -> list:
-    """Which open attempts stop a new release from starting.
-
-    The ONE retry a hold is owed may pass its OWN parent — that is the work the parent is waiting
-    for, and the parent has to stay open to keep the obligation findable. It may not pass any
-    other unresolved attempt, and nothing else may pass at all.
-    """
-    return [(n, a) for n, a in open_attempts
-            if a.unresolved and not (retry_of and a.run_id == retry_of)]
-
-
 DEGRADED = "degraded"
 PERSISTENT_AFTER = 3        # occurrences of the same degraded state before its issue says so
 
@@ -596,8 +583,8 @@ def _finishable(att: Attempt) -> bool:
 
 
 def _dispatch_finish(ctx: Ctx, number: int, att: Attempt) -> None:
-    """Dispatch `finish` for this attempt at most once. The claim is written BEFORE the send, as
-    the retry's is: a run lost between the two leaves a claim naming itself, and no later run
+    """Dispatch `finish` for this attempt at most once. The claim is written BEFORE the send:
+    a run lost between the two leaves a claim naming itself, and no later run
     sends a second finish on top of one that may be running."""
     # Runs of this workflow share one concurrency group, so the run that wrote a claim has ended
     # before this one reads it. A claim with no run id, or a finish run that ended with the
@@ -642,13 +629,6 @@ def stage_plan(ctx: Ctx) -> int:
     """Check access, refuse an unresolved attempt, read upstream, and (in `full`) push the
     candidate. Everything before the first push happens here, so a run that is going to stop
     stops cheaply."""
-    # First: `retry_of` alone skips the one-retry claim and could settle the parent where no
-    # report finds the incident. Only the automatic dispatch is meant to set them, and it sets
-    # both; a hand dispatch can fill one (release.yml:33-40).
-    if ctx.retry_of and not ctx.retry_incident:
-        raise Stop("plan", "retry_of is set without retry_incident.",
-                   "Nothing was changed. A retry gets both inputs from its automatic dispatch; "
-                   "re-run `recover` for the parent attempt to dispatch one.")
     if not ctx.token:
         raise Stop("observe", "AUTO_RELEASE_TOKEN is not set.",
                    "Add the release token as a repository secret of this repo.",
@@ -675,7 +655,9 @@ def stage_plan(ctx: Ctx) -> int:
     print(f"authenticated as {who}; token expiry: {expiry or 'none'}")
 
     if ctx.mode == "full":
-        blocking = blocking_attempts(ctx.open_attempts(), ctx.retry_of)
+        # A retry too: its parent is settled once the retry is sent. One still open lost the reply
+        # to that dispatch, and its recovery sends another.
+        blocking = [(n, a) for n, a in ctx.open_attempts() if a.unresolved]
         if blocking and all(_finishable(a) for _, a in blocking):
             # Released attempts that owe only the dev integration and the image: what a person
             # would do is dispatch `finish`, so this run does it, once per attempt, and stops.
@@ -748,17 +730,13 @@ def stage_plan(ctx: Ctx) -> int:
         ctx.out(proceed="false")
         print("watch-only: reported, nothing else.")
         return 0
-    # Validate BEFORE claiming, claim BEFORE either branch. A child that must refuse (base moved,
-    # hold thawed, a version that cannot be released) must not spend the one claim the hold is
-    # owed; one that found nothing eligible still claims before it dispatches proof. The claim
-    # settles races: it re-reads the incident and stands down if another run got there first.
     current = cl.current_version((lhpc / "pyproject.toml").read_text())
     version = cl.next_patch(current)
     ctx.version = version
     problems = tag_problems(ctx, current, version, base_sha) if moved else []
     # A version that cannot be released is a HOLD, not a failure: nothing is pushed, the run is
     # green with a warning, and a full run reports it in one degraded issue (closed by the first
-    # full run whose tag check passes). The hold returns before the claim, as validation must.
+    # full run whose tag check passes).
     if ctx.mode == "full" and moved:            # the tag check ran: open, comment or close the issue
         _degraded(ctx, "release", {"version": "; ".join(problems)} if problems else {},
                   examined={"version"})
@@ -773,38 +751,24 @@ def stage_plan(ctx: Ctx) -> int:
                     "released.")
         ctx.out(proceed="false")
         return 0
-    _check_parent(ctx, [f for f in found if f.status == "frozen"])
-    _claim_the_retry(ctx)
 
     if not moved:
         # A retry exists BECAUSE a stack was held. With nothing else eligible there is no
         # candidate to build, but the held baseline has still never been proved as a whole, so
         # prove it once, here, and publish nothing: no branch, no binary, no release, no image.
-        if ctx.retry_of:
+        if ctx.round:
             report_retry_outcome(ctx, "nothing eligible moved; proving the held baseline only")
-            verdict, proof = _verify_baseline(ctx, [f for f in found if f.status == "frozen"],
-                                              _parent_ref(ctx))
-            # Settled on either MEASURED outcome. A retry that proved the held composition still
-            # fails has discharged its obligation just as much as one that proved it good — what
-            # differs is what a maintainer does next, not who owes the work. `unproven` is
-            # neither, so the obligation stays where it was.
-            if verdict != "unproven":
-                # No attempt record exists on this path — nothing moved, so none was created —
-                # and the dispatch inputs are therefore the only statement of who this retry is.
-                # Everywhere a record DOES exist, the record decides; see `_settle_parent`.
-                _settle_parent(ctx, Attempt(run_id=ctx.run_id, retry_of=ctx.retry_of),
-                               f"held baseline {verdict}", proof=proof)
-            if verdict == "passed":             # the other two are told through their Stop
-                report_retry_outcome(ctx, "held baseline passed; nothing released")
+            verdict = _verify_baseline(ctx, [f for f in found if f.status == "frozen"],
+                                       base_ref())
             if verdict == "failed":
                 raise Stop("plan", "the held baseline did not pass.",
                            "Nothing was released. The hold stands; the composition it retains "
                            "is itself failing, so investigate before thawing.", code="baseline-red")
             if verdict == "unproven":
                 raise Stop("plan", "the held baseline could not be proved at all.",
-                           "Nothing was released and nothing was measured, so the retry is "
-                           "still owed. Settle the parent by hand or re-run it.",
-                           code="baseline-unproved")
+                           "Nothing was released and nothing was measured. The hold stands; the "
+                           "next full run goes on from there.", code="baseline-unproved")
+            report_retry_outcome(ctx, "held baseline passed; nothing released")
         ctx.out(proceed="false")
         return 0
 
@@ -863,7 +827,7 @@ def stage_plan(ctx: Ctx) -> int:
     att = Attempt(run_id=ctx.run_id, state="prepared", version=version, base_sha=base_sha,
                   candidate_sha=candidate, branch=branch, dev_sha=dev_sha,
                   moved_keys=[f.key for f in moved], retry_of=ctx.retry_of,
-                  retry_incident=ctx.retry_incident,
+                  retry_incident=ctx.retry_incident, round=ctx.round,
                   base_ref=base_ref(), inputs=[asdict(f) for f in moved],
                   binary_index=binary_index,
                   notes=[f"moves: {', '.join(f.key for f in moved)}"])
@@ -910,10 +874,11 @@ def release_commit(lhpc: Path, candidate: str, base: str, version: str) -> str:
 
 
 # The wall-clock a publishing run may need (with settling and undoing), from the release
-# workflow's job ceilings, two stacks (the daemon's sources are all `manual`): plan 35 + build
-# 210 x 2 (max-parallel: 1) + prove 300 + release 20 + integrate 20 + image 350 + finalize 20 +
-# recover 150 = 1315 min = 21.9 h. tests/test_proof.py re-derives it from the workflow.
-MUTATION_BUDGET_H = 22
+# workflow's job ceilings, two stacks (the daemon's sources are all `manual`): plan 300 (a retry)
+# + build 210 x 2 (max-parallel: 1) + prove 300 + release 20 + integrate 20 + image 350 +
+# finalize 20 + recover 150 = 1580 min = 26.3 h. tests/test_proof.py re-derives it from the
+# workflow.
+MUTATION_BUDGET_H = 27
 # One weekly cycle plus a day, so a token that will die before the next scheduled run says so
 # while somebody is still watching this one.
 NEXT_RUN_DAYS = 8
@@ -975,8 +940,8 @@ def _graywolf_sums(version: str) -> dict:
 # ---------------------------------------------------------------------------- stage: build
 
 
-def _verify_baseline(ctx: Ctx, frozen, ref: str) -> tuple:
-    """Prove the captured head of the supplied ref and return the verdict and run record."""
+def _verify_baseline(ctx: Ctx, frozen, ref: str) -> str:
+    """Prove the captured head of `ref`: "passed", "failed" (measured) or "unproven"."""
     held = ", ".join(f.key for f in frozen) or "nothing"
     baseline = ctx.gh.ref(LHPC, f"heads/{ref}")
     if not baseline:
@@ -984,7 +949,7 @@ def _verify_baseline(ctx: Ctx, frozen, ref: str) -> tuple:
         # and reporting this one as a failure would tell a maintainer the held composition is
         # broken when nothing was measured at all.
         ctx.summary(f"\nThe held baseline could not be proved: `{ref}` could not be read.")
-        return "unproven", {}
+        return "unproven"
     # Dispatched at the REF, bound to the SHA: `workflow_dispatch` takes a branch or a tag and
     # refuses a bare commit. The run's own head is compared with the baseline captured above, and
     # the check below refuses a ref that moved while the proof was in flight.
@@ -1019,100 +984,8 @@ def _verify_baseline(ctx: Ctx, frozen, ref: str) -> tuple:
                     "**it could not be measured** — ") + "; ".join(problems[:5]))
                 + f"\n\nLane run: {run.get('html_url', run_id)}")
     if not problems:
-        return "passed", rec
-    return ("failed" if measured else "unproven"), rec
-
-
-def _check_parent(ctx: Ctx, frozen) -> None:
-    """A retry answers for ITS parent's composition, or it answers for nothing.
-
-    The child reads the parent's own record and refuses if the ground it was sent to prove has
-    moved (a different base, or holds no longer in the policy it just read): a green run against
-    a composition nobody held would read as proof that the held revision is fine.
-    """
-    if not ctx.retry_of:
-        return
-    parent = next((a for _n, a in ctx.open_attempts() if a.run_id == ctx.retry_of), None)
-    if parent is None:
-        # Settled, or closed by hand. Inventing an obligation here would block a legitimate
-        # release.
-        ctx.summary(f"\nParent attempt {ctx.retry_of} is no longer open; continuing as an "
-                    f"ordinary run.")
-        return
-    if parent.base_sha and parent.base_sha != ctx.gh.ref(LHPC, f"heads/{base_ref()}"):
-        raise Stop("plan", f"the controller moved since attempt {ctx.retry_of} was held "
-                   f"({parent.base_sha[:9]} -> now something else).",
-                   "This retry would prove a composition its parent never held. Settle the "
-                   "parent and let the next scheduled run start from the new base.")
-    missing = [k for k in parent.frozen if k not in {f.key for f in frozen}]
-    if missing:
-        raise Stop("plan", "the hold this retry was sent to prove is not in the policy: "
-                   f"{', '.join(missing)}.",
-                   "Thawed, or never written. Check the parent attempt and its "
-                   "incident, if any. Re-run `recover` if the hold is still owed, "
-                   "or settle the parent before running an ordinary release.")
-
-
-def _parent_ref(ctx: Ctx) -> str:
-    """The controller ref THIS RETRY'S PARENT was planned from.
-
-    Not this run's environment: a retry dispatched by hand, or re-dispatched with different
-    inputs, must still answer for the composition its parent held. Falls back to this run's own
-    base when there is no parent to ask — an ordinary run answers for itself.
-    """
-    if ctx.retry_of:
-        parent = next((a for _n, a in ctx.open_attempts() if a.run_id == ctx.retry_of), None)
-        if parent is not None:
-            return parent.base_ref
-    return base_ref()
-
-
-def _settle_parent(ctx: Ctx, att: Attempt, outcome: str, proof: dict | None = None) -> None:
-    """Record the retry outcome and close the parent if resolved.
-
-    Use the supplied attempt's identity. A frozen-only retry supplies its
-    dispatch identity because it has no persisted child record.
-    """
-    if not att.retry_of:
-        return
-    number, parent = next(((n, a) for n, a in ctx.open_attempts()
-                           if a.run_id == att.retry_of), (0, None))
-    if parent is None:
-        return                                  # already settled, or settled by hand
-    parent.retry_run = att.run_id
-    if proof:
-        parent.runs["baseline"] = proof
-    parent.notes.append(f"retry {att.run_id}: {outcome}")
-    ctx.save_attempt(number, parent)
-    if parent.unresolved:
-        ctx.summary(f"\nParent attempt {att.retry_of} recorded this retry but still owes "
-                    f"something; leaving it open.")
-        return
-    ctx.bot_gh.update_issue(BOT, number, state="closed")
-    ctx.summary(f"\nParent attempt {att.retry_of} settled ({outcome}); its hold stands until "
-                f"somebody thaws it, and it no longer blocks a release.")
-
-
-def _claim_the_retry(ctx: Ctx) -> None:
-    """A retry claims its incident before it pushes a candidate or proves a baseline, and only
-    one may.
-
-    The parent cannot tell a dispatch it never sent from one whose reply it lost, so it does not
-    decide: it asks the incident. This is the answer. A second child — a duplicate dispatch, or a
-    resume that raced — finds the claim already there and stops before it can put a second
-    candidate through the same holds.
-    """
-    if not (ctx.retry_of and ctx.retry_incident):
-        return
-    held = ctx.bot_gh.comments(BOT, ctx.retry_incident)
-    claim = af.claimed_by(held)
-    if claim and claim != ctx.run_id:
-        raise Stop("plan", f"run {claim} already claimed this retry.",
-                   "Nothing was changed. One hold gets one retry; let that run finish.")
-    if not claim:
-        ctx.bot_gh.comment(BOT, ctx.retry_incident,
-                           f"{af.CLAIM}{ctx.run_id} — retrying with the hold in place "
-                           f"({ctx.run_url}).")
+        return "passed"
+    return "failed" if measured else "unproven"
 
 
 def report_retry_outcome(ctx: Ctx, outcome: str, att: Attempt | None = None) -> None:
@@ -1124,14 +997,8 @@ def report_retry_outcome(ctx: Ctx, outcome: str, att: Attempt | None = None) -> 
     run_id = att.run_id if att else ctx.run_id
     # Suppress lookup and reporting exceptions so the original failure remains visible.
     with contextlib.suppress(Exception):        # never turn a report into the run's own failure
-        # A hand-run `finish` carries no retry inputs: the child's record names the incident it
-        # claimed, even after recovery closed the parent.
+        # A hand-run `finish` carries no retry inputs: the retry's own record names the incident.
         incident = ctx.retry_incident or (att.retry_incident if att else 0)
-        if not incident:
-            # A record from before this field: the open parent's record names the incident it
-            # opened.
-            parent = next((a for _n, a in ctx.open_attempts() if a.run_id == retry_of), None)
-            incident = parent.incident if parent else 0
         if incident:
             ctx.bot_gh.comment(BOT, incident, f"Retry {run_id}: {outcome}")
 
@@ -2463,10 +2330,6 @@ def stage_finalize(ctx: Ctx) -> int:
     _thaw_proved(ctx, att)
     report_retry_outcome(ctx, f"released {att.version} with the hold in place — the held stack "
                               f"and every other required case passed", att)
-    # A retry that RELEASED has discharged its obligation too (as on the frozen-only path). Settled
-    # BEFORE the child's issue is closed: attempt lookup searches OPEN issues, so an interruption
-    # leaves the child open for a repeat run to find; settling twice is harmless.
-    _settle_parent(ctx, att, f"released {att.version} with the hold in place")
     ctx.bot_gh.update_issue(BOT, number, state="closed")
     ctx.summary(f"attempt {att.run_id} complete: released {att.version}, "
                 f"integration {att.integration}, image {att.image_tag}.")
@@ -2726,19 +2589,20 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
     ctx.summary(f"attempt restored: {index}, nothing released.")
     # ONLY here: the index holds no unproven entry of this attempt, so a hold now describes a
     # composition that exists.
-    # Keep the attempt issue open while recovery records the hold and
-    # any retry obligation. An interruption must leave the attempt reachable.
-    _auto_freeze(ctx, number, att)      # mutates `att`: the hold, the incident, the claim
-    if att.unresolved:
-        # Left open: the hold or incident has no retry run; a retry is owed, or a person
-        # settles the attempt.
-        ctx.summary("\nThis attempt stays OPEN: it records a hold or an incident that no retry "
-                    "run has claimed; a retry is owed, or a person settles it.")
-        return 0
-    ctx.bot_gh.update_issue(BOT, number, state="closed")
+    # The attempt stays open, and blocks the next release, until its retry is sent or refused: cut
+    # off before that, the next run's recovery comes back here.
+    _settle(ctx, number, att, _auto_freeze(ctx, number, att))
     return 0
 
 
+def _settle(ctx: Ctx, number: int, att: Attempt, outcome: str) -> None:
+    """Close a restored attempt; `outcome` is what became of its retry (`Attempt.retry_run`)."""
+    att.retry_run = outcome
+    ctx.save_attempt(number, att)
+    ctx.bot_gh.update_issue(BOT, number, state="closed")
+
+
+LAST_ROUND = 3     # a night is the first run and at most three retries; the last one holds nothing
 HOLD_DAYS = 7      # a hold this bot writes is re-proved after a week; a person's freeze never
 
 
@@ -2747,58 +2611,40 @@ def _hold_until(days: int) -> str:
     return (datetime.date.fromisoformat(up.today()) + datetime.timedelta(days=days)).isoformat()
 
 
-def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
-    """Hold the stack this run's evidence blamed, say so in an incident, and retry once.
+def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> str:
+    """Hold the stacks this run's evidence blamed, say so in an incident, and send the retry: an
+    ordinary full run, one round later. Returns what settles the attempt: the retry's run id, why
+    there is none, or "" when the failure blamed nothing.
 
-    Everything about this is deliberately conservative. It runs after a CONFIRMED restore, never
-    on a released attempt, never for a failure that did not name a stack, never for a stack that
-    moved nothing, and never twice: a run that is itself the retry hands off to nobody. A hold
-    that cannot be written stops the chain rather than dispatching a child that would rediscover
-    the same break.
+    It runs after a CONFIRMED restore, never on a released attempt. A hold that cannot be written
+    raises and leaves the attempt open: a retry without it would rediscover the same break.
     """
-    if att.retry_of and att.regression:
-        # The one retry failed too. Say so on the incident rather than only on stdout: it is
-        # still open and still claiming a retry is in flight.
-        print("this run is already the one retry; not freezing again")
-        open_incident = af.already_open(ctx.bot_gh.open_issues(BOT, af.LABEL), att.regression)
-        if open_incident:
-            ctx.bot_gh.comment(BOT, open_incident,
-                               f"The retry failed too ({ctx.run_url}). The hold stands and this "
-                               f"chain stops here — peeling off more stacks to get a green run "
-                               f"is not a release. Investigate before thawing.")
-        return
-    if not att.regression or att.retry_of:
-        return
-    # The manifest at the attempt's OWN base, not at whatever `main` is now. A controller change
-    # landing in between would otherwise be used to group a composition captured before it, and
-    # the hold would cover the wrong set — or be refused for the wrong reason.
-    def _no_hold(why: str) -> None:
-        """Say it where somebody will read it. An incident opened by an earlier pass says a
-        retry is owed; if these guards now fire, no re-run can ever satisfy it, so the incident
-        must be told rather than left asserting it for ever."""
-        print(f"no automatic hold: {why}")
-        if att.incident:
-            ctx.bot_gh.comment(BOT, att.incident,
-                               f"No retry will follow: {why}. The hold, if one was written, "
-                               f"stands. Settle this attempt by hand.")
+    if not att.regression:
+        return ""
 
-    if ctx.gh.ref(LHPC, f"heads/{att.base_ref}") != att.base_sha:
-        _no_hold("the controller moved since this attempt started")
-        return
+    def _no_hold(why: str) -> str:
+        """Say it where somebody will read it: on the incident an earlier pass opened, else on this
+        attempt's failure report. Either stays open."""
+        ctx.summary(f"\nno automatic hold: {why}")
+        for issue in [att.incident] if att.incident else _reports(ctx, _report_marker(att.run_id)):
+            ctx.bot_gh.comment(BOT, issue, f"No retry will follow: {why}. The hold, if one was "
+                                           "written, stands.")
+        return f"none: {why}"
+
+    if att.round >= LAST_ROUND:
+        return _no_hold(f"this was retry {att.round}, the last one of its chain")
+    # The manifest at the attempt's OWN base, not at whatever `main` is now: a change landing in
+    # between would group a composition captured before it, and the hold would cover the wrong set.
     manifest = ctx.gh.file_at(LHPC, MANIFEST, att.base_sha)
     if not manifest:
-        _no_hold("the manifest at the attempt's base could not be read")
-        return
+        return _no_hold("the manifest at the attempt's base could not be read")
     bot = ctx.clone(BOT, "main", token=ctx.bot_token or ctx.token)
     policy_p = bot / "policy.toml"
     held, refusal = af.decide(att.regression, att.moved_keys, manifest,
                               up.load_policy(policy_p),
                               moved_only=att.evidence.startswith("binary build run"))
     if refusal:
-        # In the run's summary, not only on stdout: a refused build hold is the internal-regression
-        # report (a failed build that moved nothing of its own stack).
-        ctx.summary(f"\nno automatic hold: {refusal}")
-        return
+        return _no_hold(refusal)
 
     # The record owes the retry BEFORE any issue says so: a run lost after the issue write must
     # leave a record that still blocks the next release, not one that reads as settled.
@@ -2841,33 +2687,22 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> None:
                    "The attempt is recovered and nothing was released. Apply the freeze by "
                    "hand, or re-run once the policy is settled.") from None
 
-    # The record already names the hold and its incident (saved above): a job lost before the
-    # dispatch leaves an owed retry.
-    ctx.bot_gh.update_issue(BOT, incident, body=body + "\n\nThe hold is written. A retry is "
-                            "owed; re-run `recover` for this attempt if none is linked below.")
+    ctx.bot_gh.update_issue(BOT, incident, body=body + "\n\nThe hold is written. Its retry is "
+                            "linked below; if none is, the next full run sends it.")
     ctx.summary(f"\nHeld {', '.join(att.regression)} and recorded incident #{incident}.")
 
-    # A parent cannot tell a dispatch never sent from one whose reply was lost, so the CHILD
-    # claims the work on the incident before it pushes a candidate or proves a baseline, and the
-    # parent asks the incident rather than its own note.
-    claim = af.claimed_by(ctx.bot_gh.comments(BOT, incident))
-    if claim:
-        att.retry_run = claim
-        ctx.save_attempt(number, att)
-        ctx.summary(f"\nRetry run {claim} has already claimed this hold; not sending another.")
-        return
     child = ctx.bot_gh.dispatch(BOT, RELEASE_WORKFLOW, "main",
                                 {"mode": "full", "retry_of": att.run_id,
                                  "retry_incident": str(incident),
+                                 "round": str(att.round + 1),
                                  # From the RECORD, not the environment: an ordinary `recover`
                                  # supplies no `lhpc_ref`. A rehearsal's child is a rehearsal.
                                  "lhpc_ref": "" if att.base_ref == "main" else att.base_ref})
-    att.notes.append(f"retry dispatched: run {child}, awaiting its claim")
-    ctx.save_attempt(number, att)
     ctx.bot_gh.update_issue(BOT, incident, body=body
                             + f"\n\nThe hold is written. Retry: {BOT_URL}/actions/runs/{child}")
     ctx.summary(f"Retry dispatched as run {child}; this run ends here rather than waiting for "
                 f"a child that shares its concurrency group.")
+    return str(child)
 
 
 # ---------------------------------------------------------------------------- entry point
@@ -3124,7 +2959,7 @@ def _report_stop(ctx: Ctx, stop: Stop) -> bool:
     try:
         key = (_stop_key(ctx, stop) if looked and not number and ctx.attempt_id == ctx.run_id
                else "")
-        _file_report(ctx, f"<!--auto-release:{key or att.run_id or ctx.run_id}-->", title, body)
+        _file_report(ctx, _report_marker(key or att.run_id or ctx.run_id), title, body)
     except Exception as exc:                                       # noqa: BLE001
         print(f"could not open the failure issue: {exc}", file=sys.stderr)
         return False
@@ -3153,6 +2988,17 @@ def _stop_key(ctx: Ctx, stop: Stop) -> str:
     return f"stop:{stop.stage}:{ctx.version or '-'}:{stop.code}"
 
 
+def _report_marker(key: str) -> str:
+    return f"<!--auto-release:{key}-->"
+
+
+def _reports(ctx: Ctx, marker: str) -> set:
+    """The open failure reports carrying `marker`: the body's last line, so a report quoting it is
+    none."""
+    return {i["number"] for i in ctx.bot_gh.open_issues(BOT, "auto-release")
+            if (i.get("body") or "").rstrip().rpartition("\n")[2].strip() == marker}
+
+
 def _file_report(ctx: Ctx, marker: str, title: str, body: str) -> None:
     """Report into the ONE open issue carrying `marker`, and leave exactly one open.
 
@@ -3163,16 +3009,10 @@ def _file_report(ctx: Ctx, marker: str, title: str, body: str) -> None:
     it carries the report, and every other one is closed as its duplicate. Two runs that see each
     other's issues therefore pick the same survivor."""
     text = body + f"\n{marker}\n"
-
-    def holders() -> set:
-        # the marker is the body's last line (`text`); a report quoting it is no holder
-        return {i["number"] for i in ctx.bot_gh.open_issues(BOT, "auto-release")
-                if (i.get("body") or "").rstrip().rpartition("\n")[2].strip() == marker}
-
-    found = holders()
+    found = _reports(ctx, marker)
     own = 0 if found else ctx.bot_gh.create_issue(BOT, title, text, ["auto-release"])["number"]
     if own:
-        found = holders() | {own}
+        found = _reports(ctx, marker) | {own}
     survivor, *duplicates = sorted(found)
     if survivor != own:
         ctx.bot_gh.comment(BOT, survivor, text)

@@ -346,26 +346,26 @@ def test_a_reopened_restored_attempt_is_never_promoted_to_released(tmp_path):
 def test_the_recovered_attempt_can_be_driven_out_of_the_blocking_set(tmp_path):
     """Ordinary finish must not only complete, it must unblock the next plan.
 
-    `blocking_attempts` keys on `unresolved`, which is true for every OPEN state, so the attempt
+    The plan keys on `unresolved`, which is true for every OPEN state, so the attempt
     leaves the blocking set only by reaching `complete`.
     """
     remote, att, _ = _interrupted_release(tmp_path)
 
     # The pathology, stated as two facts at once: it blocks, AND it says nothing is owed.
-    assert cli.blocking_attempts([(7, att)], "") != [], "a stuck attempt blocks the next release"
+    assert att.unresolved, "a stuck attempt blocks the next release"
     assert att.owes == [], "while claiming there is nothing to do about it"
 
     recovered = _Ctx(remote, att)
     cli.stage_recover(recovered, "100")
     att = recovered.stored()
-    assert cli.blocking_attempts([(7, att)], "") != [], "still blocks — but now it owes something"
+    assert att.unresolved, "still blocks — but now it owes something"
     assert att.owes == ["dev integration", "the image"]
 
     integrated = _Ctx(remote, att)
     assert cli.stage_integrate(integrated) == 0
     att = integrated.stored()
     assert att.owes == ["the image"]
-    assert cli.blocking_attempts([(7, att)], "") != [], "an owed image still blocks, by design"
+    assert att.unresolved, "an owed image still blocks, by design"
 
     # The image stage itself is GitHub-bound and out of scope here, so this records what it
     # records. What is being proved is the release of the LOCK, not the image build.
@@ -376,5 +376,5 @@ def test_the_recovered_attempt_can_be_driven_out_of_the_blocking_set(tmp_path):
 
     assert att.state == "complete"
     assert final.issue_state == "closed", "the one place an attempt is closed did close it"
-    assert cli.blocking_attempts([(7, att)], "") == [], \
+    assert not att.unresolved, \
         "and the next release is free — which is what R8-A1 took away"

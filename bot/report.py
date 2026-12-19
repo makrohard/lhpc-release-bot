@@ -146,7 +146,7 @@ def incident(att, keys: dict, run_url: str, until: str = "") -> str:
         "",
         *rows,
         "",
-        "Other stacks keep releasing. One retry is owed with these holds in place, and it must "
+        "Other stacks keep releasing. A retry follows with these holds in place, and it must "
         "prove every stack — including the held one — before anything is published. Whether it "
         "was actually dispatched is appended below; nothing above this line asserts it.",
         "",

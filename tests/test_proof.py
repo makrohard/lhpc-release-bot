@@ -243,9 +243,8 @@ def test_the_credential_budget_covers_the_workflow_it_is_checked_against():
         named = re.fullmatch(r"  ([a-z][a-z-]*):", line)
         if named:
             job = named[1]
-        limit = re.fullmatch(r"    timeout-minutes: (\d+)", line)
-        if limit and job:
-            bounds[job] = int(limit[1])
+        if job and line.startswith("    timeout-minutes: "):       # an expression: its highest
+            bounds[job] = max(map(int, re.findall(r"\d+", line)))
 
     # The build runs once per binary stack the bot may dispatch, serially. Two today, because
     # the sources the DAEMON artifact covers are `manual`; assert that rather than trust the
@@ -269,6 +268,16 @@ def test_the_credential_budget_covers_the_workflow_it_is_checked_against():
     assert worst <= MUTATION_BUDGET_H * 60, (
         f"a publishing run can take {worst} min but the budget allows "
         f"{MUTATION_BUDGET_H * 60}: raise MUTATION_BUDGET_H")
+
+
+def test_only_a_retrys_plan_has_the_time_to_prove_the_held_baseline():
+    """A retry with nothing left to move waits for a whole test lab run inside `plan`."""
+    from bot.cli import BOUNDS
+    from tests.test_one_reporter import RELEASE_YML
+    plan = RELEASE_YML.read_text().partition("\n  plan:")[2]
+    limit = next(ln for ln in plan.splitlines() if ln.startswith("    timeout-minutes: "))
+    retry, first = limit.split("inputs.round && ")[1].removesuffix(" }}").split(" || ")
+    assert int(retry) * 60 > BOUNDS["testlab"] and first == "35"
 
 
 def test_every_api_call_the_stages_make_exists():

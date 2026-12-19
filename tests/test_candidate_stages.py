@@ -61,6 +61,7 @@ def origin(tmp_path):
 
 class _Ctx:
     token, retry_of, retry_incident, run_id, attempt_id = "t" * 20, "", 0, "5000", "5000"
+    round = 0
 
     def __init__(self, origin: Path, work: Path, mode="full", att=None):
         self.origin, self.work, self.mode, self.version = origin, work, mode, ""
@@ -163,14 +164,14 @@ def test_stage_plan_pushes_the_moves_then_the_changelog_section_alone(planned, o
     assert [ref for _, ref in planned.dispatched] == [att.branch]      # LHPC CI, on the candidate
 
 
-def _retry_run(origin, tmp_path, monkeypatch, found, incident=42):
-    """A retry's plan (parent 100, `incident` from its dispatch) over `found`, with the incident's
+def _retry_run(origin, tmp_path, monkeypatch, found):
+    """A retry's plan (the second after parent 100, incident 42) over `found`, with the incident's
     comments recorded on the ctx."""
     _stub_plan(monkeypatch, found)
     work = tmp_path / "plan"
     work.mkdir()
     ctx = _Ctx(origin, work)
-    ctx.retry_of, ctx.retry_incident, ctx.said, ctx.run_url = "100", incident, [], "u"
+    ctx.retry_of, ctx.retry_incident, ctx.round, ctx.said, ctx.run_url = "100", 42, 2, [], "u"
     ctx.comment = lambda repo, number, body: ctx.said.append((number, body))
     ctx.comments = lambda repo, number: [{"body": b, "user": {"login": "github-actions[bot]"}}
                                          for n, b in ctx.said if n == number]
@@ -181,19 +182,24 @@ def _retry_run(origin, tmp_path, monkeypatch, found, incident=42):
 HELD = [Finding(key="src/held", track="tip", status="frozen", current="a" * 40)]
 
 
-@pytest.mark.parametrize("verdict", ["passed", "failed"])
+@pytest.mark.parametrize("verdict", ["passed", "failed", "unproven"])
 def test_a_retry_that_proved_its_held_baseline_tells_the_incident(origin, tmp_path, monkeypatch,
                                                                   verdict):
-    """Nothing else moved, so the retry proves the held baseline only. A pass settles the parent
-    and must say so on the incident; a failure says it through the stop report, not here."""
+    """Nothing else moved, so the retry proves the held baseline only, on the ref it was sent for.
+    A pass must say so on the incident; anything else says it through the stop report, not here."""
+    git("branch", "rehearsal/x", "main", cwd=origin)
+    monkeypatch.setenv("LHPC_REF", "rehearsal/x")
     ctx = _retry_run(origin, tmp_path, monkeypatch, HELD)
-    # Stand in for the baseline proof run; this test checks only what the incident is told.
-    monkeypatch.setattr(cli, "_verify_baseline", lambda c, frozen, ref: (verdict, {}))
+    # Stand in for the baseline proof run; this test checks its ref and what the incident is told.
+    proved = []
+    monkeypatch.setattr(cli, "_verify_baseline",
+                        lambda c, frozen, ref: proved.append(ref) or verdict)
     if verdict == "passed":
         assert cli.stage_plan(ctx) == 0
     else:
         with pytest.raises(cli.Stop):
             cli.stage_plan(ctx)
+    assert proved == ["rehearsal/x"]
     said = [b for n, b in ctx.said if n == 42 and b.startswith("Retry 5000:")]
     assert "proving the held baseline only" in said[0]
     if verdict == "passed":
@@ -203,39 +209,32 @@ def test_a_retry_that_proved_its_held_baseline_tells_the_incident(origin, tmp_pa
 
 
 def test_a_planned_retry_remembers_the_incident_it_answers_for(origin, tmp_path, monkeypatch):
-    """A hand-run `finish` later carries no retry inputs and the parent may be closed by then:
-    the record the plan writes must name the incident by itself."""
+    """A hand-run `finish` later carries no retry inputs and the parent is closed by then: the
+    record the plan writes must name the incident by itself, and the round its recovery counts."""
     ctx = _retry_run(origin, tmp_path, monkeypatch, MOVES)
-    # Isolate plan persistence from parent validation and retry claiming.
-    monkeypatch.setattr(cli, "_check_parent", lambda c, frozen: None)
-    monkeypatch.setattr(cli, "_claim_the_retry", lambda c: None)
     assert cli.stage_plan(ctx) == 0
     record = Attempt.from_body(ctx.att.to_body())
+    assert record.round == 2
     told = []
 
-    class Bare:                                 # a run with no retry inputs and no open parent
+    class Bare:                                 # a run with no retry inputs
         retry_of, retry_incident, run_id = "", 0, "900"
-
-        def open_attempts(self):
-            return []
         bot_gh = type("Gh", (), {"comment": lambda s, repo, n, body: told.append((n, body))})()
     cli.report_retry_outcome(Bare(), "released", record)
     assert told == [(42, "Retry 5000: released")]
 
 
-@pytest.mark.parametrize("token", ["t" * 20, ""])
-def test_a_retry_without_its_incident_is_refused_before_anything_moves(origin, tmp_path,
-                                                                        monkeypatch, token):
-    """`retry_of` alone skips the one-retry claim and would settle the parent where no report
-    can find the incident. The plan refuses it first."""
-    ctx = _retry_run(origin, tmp_path, monkeypatch, MOVES, incident=0)
-    ctx.token = token
-    # Let an absent guard reach the candidate push without a parent fixture.
-    monkeypatch.setattr(cli, "_check_parent", lambda c, frozen: None)
-    monkeypatch.setattr(cli, "_claim_the_retry", lambda c: None)
+def test_a_retry_whose_parent_is_still_open_stops_and_names_it_for_recovery(origin, tmp_path,
+                                                                            monkeypatch):
+    """The reply to its dispatch was lost, so the parent's recovery sends another retry; two would
+    put the same candidate through twice."""
+    ctx = _retry_run(origin, tmp_path, monkeypatch, MOVES)
+    parent = Attempt(run_id="100", state="restored", frozen=["src/held"], incident=42)
+    outs = {}
+    ctx.open_attempts, ctx.out = lambda: [(7, parent)], outs.update
     with pytest.raises(cli.Stop) as stop:
         cli.stage_plan(ctx)
-    assert stop.value.stage == "plan" and "retry_incident" in stop.value.observed
+    assert stop.value.code == "attempt-unresolved" and outs == {"blocking": "100"}
     assert git("for-each-ref", "refs/heads/pins/", cwd=origin) == ""
 
 

@@ -5,10 +5,15 @@ import json
 import tomllib
 
 import pytest
+import yaml
 
 from bot import autofreeze as af
+from bot import cli
 from bot.attempt import Attempt
+from bot.cli import Ctx
 from bot.gh import GitHubError
+from tests.test_attempt import _PlanCtx
+from tests.test_one_reporter import RELEASE_YML
 
 MANIFEST = """
 [[stack]]
@@ -362,31 +367,6 @@ def test_the_record_owes_the_retry_before_any_incident_says_so(freeze_ctx):
         "the incident said a retry is owed before the record held the hold"
 
 
-def test_the_retry_carries_the_parent_so_it_cannot_retry_again(freeze_ctx):
-    from bot import cli
-    cli._auto_freeze(freeze_ctx, 5, _att())
-    assert freeze_ctx.gh.dispatched[0]["retry_of"] == "100"
-
-
-def test_a_run_that_is_itself_the_retry_dispatches_nothing(freeze_ctx):
-    """A chain would peel stacks off one at a time until something passed."""
-    from bot import cli
-    freeze_ctx.bot_gh.issues[9] = "auto-freeze: meshcore"
-    cli._auto_freeze(freeze_ctx, 5, _att(retry_of="100"))
-    assert freeze_ctx.gh.dispatched == []
-    assert any("retry failed too" in b for b in freeze_ctx.bot_gh.bodies), \
-        "the open incident was never told the retry failed"
-
-
-def test_a_controller_that_moved_underneath_stops_the_hold(freeze_ctx, monkeypatch):
-    """The composition captured by the attempt is no longer what `main` describes, so the group
-    would be computed from a structure the attempt never saw."""
-    from bot import cli
-    monkeypatch.setattr(freeze_ctx.gh, "ref", lambda repo, ref: "9" * 40)
-    cli._auto_freeze(freeze_ctx, 5, _att())
-    assert freeze_ctx.gh.dispatched == [] and not freeze_ctx.bot_gh.issues
-
-
 def test_a_refused_attribution_neither_opens_an_incident_nor_retries(freeze_ctx):
     from bot import cli
     cli._auto_freeze(freeze_ctx, 5, _att(moved_keys=["src/unrelated"]))
@@ -484,26 +464,39 @@ def _marked(stack: str) -> str:
 
 
 class _NightGh(_IssueStore):
-    """The GitHub one candidate is proved on: CI run 5 and testlab run 6, their jobs green but for
-    `red` (job -> conclusion), each run red when a job is; `runs` (run id -> fields) overrides."""
+    """The GitHub the candidates of one night are proved on: CI run 5 and testlab run 6, their jobs
+    green but for `red` (job -> conclusion), each run red when a job is; `over` (run id -> fields)
+    overrides. `main` and the manifest at the base are plain fields."""
+    main, manifest = "b" * 40, NIGHT_MANIFEST
 
-    def __init__(self, red, lane, slow, runs):
-        super().__init__()
+    def candidate(self, red, lane, slow, runs):
         self.red, self.junits, self.over = red, {"release": lane, "slow-build": slow}, runs
 
     def ref(self, repo, ref):
-        return "b" * 40
+        return self.main if ref == "heads/main" else ""
+
+    def is_ancestor(self, repo, ancestor, descendant):
+        return False
+
+    def unfinished_runs(self, repo, workflow=""):
+        return []
+
+    def cancel(self, repo, run_id):
+        return {}
+
+    def release_asset(self, repo, tag, name):
+        return b'{"stacks": {}}'
 
     def file_at(self, repo, path, sha):
         return (json.dumps({"required_cases": LANE_CASES}) if path.endswith(".json") else
-                NIGHT_MANIFEST if path.endswith(".toml") else "")
+                self.manifest if path.endswith(".toml") and sha in ("b" * 40, "c" * 40) else "")
 
     def dispatch(self, repo, workflow, ref, inputs=None):
         if workflow == "release.yml":
             return super().dispatch(repo, workflow, ref, inputs)
         return 6 if (inputs or {}).get("release_verify") else 9
 
-    def wait(self, repo, run_id, bound, external=None):
+    def wait(self, repo, run_id, bound, external=None, poll_s=0, rerun=True):
         red = any(j["conclusion"] != "success" for j in self.jobs(repo, run_id))
         return {"head_sha": "c" * 40, "workflow_id": 42, "run_attempt": 1,
                 "conclusion": "failure" if red else "success", **self.over.get(int(run_id), {})}
@@ -527,16 +520,21 @@ class _NightGh(_IssueStore):
 
 
 class _NightCtx(FakeCtx):
-    run_id = attempt_id = "100"
+    """One run, with the issues of the whole night as its only record of itself and the others."""
 
-    def __init__(self, tmp_path, gh, moved):
+    def __init__(self, tmp_path, gh, run_id="100"):
         super().__init__(tmp_path)
         self.gh = self.bot_gh = gh
-        self.att = _att(state="prepared", regression=[], evidence="", moved_keys=list(moved),
-                        branch="pins/1", runs={"ci": self.record_run("o/r", 5)})
+        self.run_id = self.attempt_id = run_id
+
+    def open_attempts(self):
+        return Ctx.open_attempts(self)
 
     def find_attempt(self, wanted=""):
-        return 5, self.att
+        return Ctx.find_attempt(self, wanted)
+
+    def save_attempt(self, number, att):
+        return Ctx.save_attempt(self, number, att)
 
     def record_run(self, repo, run_id):
         return {"repo": repo, "id": int(run_id), "workflow": 42, "attempt": 1, "sha": "c" * 40}
@@ -557,18 +555,41 @@ def _held(policy) -> set:
 
 @pytest.fixture
 def night(tmp_path, monkeypatch):
-    """`night(moved, ...)`: the real `stage_prove` on a red candidate, then the hold recovery
-    writes. Returns the context and the policy keys held."""
+    """`night(moved, ...)`: the real `stage_prove` on a red candidate, then the real recovery.
+    Returns the run's context and the policy keys held. Several calls are one night: they share
+    the issues and the policy. `lost` (a function of the context) cuts the recovery off."""
     from bot import cli
     monkeypatch.setattr(cli, "git", lambda *a, **k: " M policy.toml" if a[0] == "status" else "")
+    gh = _NightGh()
 
-    def run(moved, *, red, lane=None, slow=b"", runs=None):
-        ctx = _NightCtx(tmp_path, _NightGh(red, lane or _junit(), slow, runs or {}), moved)
-        with pytest.raises(cli.Stop, match="not proven"):
+    def run(moved, *, red, lane=None, slow=b"", runs=None, round=0, run_id="100", lost=None):
+        gh.candidate(red, lane or _junit(), slow, runs or {})
+        ctx = _NightCtx(tmp_path, gh, run_id)
+        ctx.save_attempt(0, _att(run_id=run_id, state="prepared", regression=[], evidence="",
+                                 moved_keys=list(moved), branch="pins/1", version="0.3.7",
+                                 round=round, retry_of=str(int(run_id) - 1) if round else "",
+                                 runs={"ci": ctx.record_run("o/r", 5)}))
+        with pytest.raises(cli.Stop, match="not proven") as stop:
             cli.stage_prove(ctx)
-        cli._auto_freeze(ctx, 5, ctx.att)
+        cli._file_report(ctx, f"<!--auto-release:{run_id}-->", "stopped", stop.value.observed)
+        if lost:
+            with pytest.raises(_Lost), monkeypatch.context() as m:
+                lost(m, ctx)
+                cli.stage_recover(ctx)
+        else:
+            assert cli.stage_recover(ctx) == 0
         return ctx, _held(ctx.clone("makrohard/lhpc-release-bot") / "policy.toml")
     return run
+
+
+class _Lost(BaseException):
+    """The job ended here."""
+
+
+def _attempt(gh, run_id="100"):
+    """The (issue state, record) of one run's attempt, as the night's issues hold it."""
+    return next((i["state"], a) for i in gh.issues.values() if "attempt" in i["labels"]
+                and (a := Attempt.from_body(i["body"])).run_id == run_id)
 
 
 def _real(name: str) -> bytes:
@@ -663,9 +684,143 @@ def test_a_red_that_measured_no_moved_input_holds_nothing(night, moved, red, ove
     ctx, held = night(moved, red=red, **over)
     assert held == set()
     assert ctx.gh.dispatched == [] and ctx.gh.open_issues("", af.LABEL) == []
+    assert _attempt(ctx.gh)[0] == "closed"
 
 
-# ------------------------------------------------------------------ resume, and the one child
+# ------------------------------------------------ the retry: an ordinary full run, up to three
+
+def test_each_round_holds_the_next_broken_stack_and_the_third_retry_is_the_last(night):
+    moved, all_held = ALL_MOVED, set()
+    for n, stack in enumerate(["kiss", "meshcom", "reticulum", "meshtastic"]):
+        ctx, held = night(moved, red=LANE, round=n, run_id=f"{100 + n}",
+                          lane=_junit(**{f"test_release_{stack}": _marked(stack)}))
+        if n < 3:
+            all_held |= set(NIGHT_STACKS[stack])
+            sent = ctx.gh.dispatched[n]
+            assert (sent["mode"], sent["retry_of"], sent["round"]) == ("full", f"{100 + n}",
+                                                                       str(n + 1))
+            assert sent["retry_incident"] == str(_attempt(ctx.gh, f"{100 + n}")[1].incident)
+        assert held == all_held
+        assert _attempt(ctx.gh, f"{100 + n}")[0] == "closed"
+        moved = [k for k in moved if k not in held]
+    assert len(ctx.gh.dispatched) == 3
+    assert _attempt(ctx.gh, "103")[1].retry_run.startswith("none: this was retry 3")
+    report = ctx.gh.open_issues("", "auto-release")[-1]             # open, and it says so
+    assert "<!--auto-release:103-->" in report["body"]
+    assert "No retry will follow: this was retry 3" in ctx.gh.by_issue[report["number"]][-1]
+
+
+def test_libraries_that_break_every_stack_are_held_in_the_second_round(night):
+    """The innocent stacks go first, because the red cases name them; then nothing named is left
+    that moved, and the retry after that is green."""
+    moved = ["src/loraham-kiss-tnc", "src/MeshCom-Firmware", "src/chat", LIBRARIES]
+    every = _junit(test_release_kiss="rc 1", test_release_meshcom="rc 1")
+    _, held = night(moved, red=LANE, lane=every)
+    assert held == {"src/loraham-kiss-tnc", "src/MeshCom-Firmware"}
+    ctx, held = night(["src/chat", LIBRARIES], red=LANE, lane=every, round=1, run_id="101")
+    assert held == {"src/loraham-kiss-tnc", "src/MeshCom-Firmware", LIBRARIES}
+    assert [d["round"] for d in ctx.gh.dispatched] == ["1", "2"]
+
+
+def _push_lost(m, ctx):
+    real = cli.git
+
+    def git(*a, **k):
+        if a[:1] == ("push",) and "HEAD:refs/heads/main" in a:
+            raise _Lost
+        return real(*a, **k)
+    m.setattr(cli, "git", git)
+
+
+def _dispatch_not_sent(m, ctx):
+    m.setattr(ctx.gh, "dispatch", lambda *a, **k: (_ for _ in ()).throw(_Lost))
+
+
+def _dispatch_reply_lost(m, ctx):
+    real = ctx.gh.dispatch
+
+    def dispatch(*a, **k):
+        real(*a, **k)
+        raise _Lost
+    m.setattr(ctx.gh, "dispatch", dispatch)
+
+
+KISS_RED = {"red": LANE, "lane": _junit(test_release_kiss=_marked("kiss"))}
+
+
+@pytest.mark.parametrize("lost, sent", [(_push_lost, 1), (_dispatch_not_sent, 1),
+                                        (_dispatch_reply_lost, 2)],
+                         ids=["before-the-hold-is-pushed", "before-the-retry-is-sent",
+                              "after-the-retry-is-sent"])
+def test_a_recovery_cut_off_before_it_settles_is_completed_by_the_next_run(night, tmp_path, lost,
+                                                                           sent):
+    """`main` has moved by then, which changes nothing: the hold is computed from the attempt's own
+    base, and the retry plans from the current `main`."""
+    ctx, _ = night(["src/loraham-kiss-tnc"], lost=lost, **KISS_RED)
+    state, att = _attempt(ctx.gh)
+    assert state == "open" and att.unresolved          # it blocks every later run, its retry too
+
+    ctx.gh.main = "9" * 40
+    later = _NightCtx(tmp_path, ctx.gh, "900")
+    later.attempt_id = "100"                           # what the plan hands the recover job
+    assert cli.stage_recover(later) == 0
+    state, att = _attempt(ctx.gh)
+    assert state == "closed" and att.retry_run == "777" and not att.unresolved
+    assert [(d["retry_of"], d["round"]) for d in ctx.gh.dispatched] == [("100", "1")] * sent
+    assert _held(later.clone("o/lhpc-release-bot") / "policy.toml") == {"src/loraham-kiss-tnc"}
+    [incident] = ctx.gh.open_issues("", af.LABEL)
+    assert incident["number"] == att.incident and incident["body"].endswith("/actions/runs/777")
+
+
+def test_a_hold_refused_on_the_second_pass_settles_and_its_incident_stays_open(night, tmp_path):
+    ctx, held = night(["src/loraham-kiss-tnc"], lost=_dispatch_not_sent, **KISS_RED)
+    assert held == {"src/loraham-kiss-tnc"}
+    ctx.gh.manifest = ""                               # the base can no longer be read
+    later = _NightCtx(tmp_path, ctx.gh, "900")
+    later.attempt_id = "100"
+    assert cli.stage_recover(later) == 0
+    state, att = _attempt(ctx.gh)
+    assert state == "closed" and not att.unresolved and ctx.gh.dispatched == []
+    [incident] = ctx.gh.open_issues("", af.LABEL)
+    assert "No retry will follow: the manifest" in ctx.gh.by_issue[incident["number"]][-1]
+
+
+def test_a_refused_dispatch_leaves_the_attempt_open(night, tmp_path):
+    ctx, _ = night(["src/loraham-kiss-tnc"], lost=_dispatch_not_sent, **KISS_RED)
+    ctx.gh.dispatch = lambda *a, **k: (_ for _ in ()).throw(GitHubError("422"))
+    later = _NightCtx(tmp_path, ctx.gh, "900")
+    later.attempt_id = "100"
+    with pytest.raises(GitHubError):
+        cli.stage_recover(later)
+    state, att = _attempt(ctx.gh)
+    assert state == "open" and att.unresolved
+
+
+def test_a_released_retry_that_owes_its_image_is_the_only_thing_left_to_finish(night):
+    """The parent is settled, so the next run finds the retry's own record alone and sends its
+    `finish`."""
+    ctx, _ = night(["src/loraham-kiss-tnc"], **KISS_RED)
+    _released_child(ctx.gh, run_id="777", state="integrated", image_tag="")
+    plan = _PlanCtx(None)
+    plan.open_attempts, plan.save_attempt = ctx.open_attempts, ctx.save_attempt
+    assert cli.stage_plan(plan) == 0
+    assert plan.sent == [{"mode": "finish", "attempt": "777"}]
+
+
+def test_the_release_workflow_takes_every_input_a_retry_is_sent_with(night, monkeypatch):
+    """GitHub refuses a dispatch that names an input the workflow does not declare."""
+    ctx, _ = night(["src/loraham-kiss-tnc"], **KISS_RED)
+    doc = yaml.safe_load(RELEASE_YML.read_text())
+    assert set(ctx.gh.dispatched[0]) <= set(doc[True]["workflow_dispatch"]["inputs"])
+    given = {f"${{{{ inputs.{k} }}}}": v for k, v in ctx.gh.dispatched[0].items()}
+    for name, value in doc["env"].items():
+        monkeypatch.setenv(name, given.get(value, ""))
+    read = cli.Ctx()
+    assert (read.retry_of, read.round) == ("100", 1)
+    assert str(read.retry_incident) == ctx.gh.dispatched[0]["retry_incident"]
+
+
+# ------------------------------------------------------------------ resume
 
 def test_a_hold_already_in_the_policy_resumes_instead_of_failing(freeze_ctx, monkeypatch):
     """A run that pushed the hold and then died finds a clean tree (faked `git status`): the
@@ -692,21 +847,6 @@ def test_a_hold_already_in_the_policy_resumes_instead_of_failing(freeze_ctx, mon
     assert not any("NOT written" in b for b in freeze_ctx.gh.bodies)
 
 
-def test_a_retry_already_claimed_is_not_dispatched_again(freeze_ctx):
-    """The incident claim prevents a duplicate retry when the dispatch reply is lost."""
-    from bot import cli
-    freeze_ctx.gh.comment_log.append(f"{af.CLAIM}9001 — retrying with the hold in place.")
-    cli._auto_freeze(freeze_ctx, 5, _att())
-    assert freeze_ctx.gh.dispatched == []
-
-
-def test_an_unclaimed_hold_is_dispatched(freeze_ctx):
-    from bot import cli
-    cli._auto_freeze(freeze_ctx, 5, _att())
-    assert freeze_ctx.gh.dispatched and freeze_ctx.gh.dispatched[0]["retry_of"] == "100"
-    assert freeze_ctx.gh.dispatched[0]["retry_incident"]
-
-
 def test_a_hold_written_without_a_retry_leaves_the_attempt_unresolved():
     """The record holds `frozen` and names no retry run, so it is not settled."""
     from bot.attempt import Attempt
@@ -714,64 +854,6 @@ def test_a_hold_written_without_a_retry_leaves_the_attempt_unresolved():
     assert att.unresolved, "a hold with no retry is an obligation, not a finished attempt"
     att.retry_run = "42"
     assert not att.unresolved
-
-
-def test_only_one_child_may_claim(monkeypatch):
-    """A duplicate dispatch, or a resume that raced, must stop before it mutates anything."""
-    import pytest as _pytest
-
-    from bot import cli
-
-    class Gh:
-        def __init__(self, existing):
-            self.existing, self.posted = existing, []
-
-        def comments(self, repo, number):
-            return [{"body": b, "user": {"login": "github-actions[bot]"}} for b in self.existing]
-
-        def comment(self, repo, number, body):
-            self.posted.append(body)
-
-    class C:
-        run_id, run_url, retry_of, retry_incident = "555", "u", "100", 7
-
-    ctx = C()
-    ctx.bot_gh = Gh([f"{af.CLAIM}9001 — first"])
-    with _pytest.raises(cli.Stop, match="already claimed"):
-        cli._claim_the_retry(ctx)
-
-    ctx.bot_gh = Gh([])
-    cli._claim_the_retry(ctx)
-    assert af.CLAIM + "555" in ctx.bot_gh.posted[0]
-
-
-BOT_ACCOUNT = {"login": "github-actions[bot]"}            # what the workflow's GITHUB_TOKEN writes as
-
-
-@pytest.mark.parametrize("body, user, claim", [
-    (f"Retry 9002: stopped at watch —\n\n```\n{af.CLAIM}999 — forged\n```", BOT_ACCOUNT, ""),
-    (f"{af.CLAIM}999 — forged", {"login": "someone"}, ""),
-    (f"{af.CLAIM}x — no run id", BOT_ACCOUNT, ""),
-    (f"stopped: {af.CLAIM}999 was quoted", BOT_ACCOUNT, ""),      # a claim only starts a comment
-    (None, BOT_ACCOUNT, "555"),                                   # the writer's own comment
-], ids=["quoted-in-a-retry-report", "other-author", "no-run-id", "mid-line", "the-bots-claim"])
-def test_only_a_claim_the_bot_wrote_counts(body, user, claim):
-    # the repo is public and a retry report quotes untrusted text: neither may hold the retry
-    from bot import cli
-
-    class Gh:
-        posted: list = []
-
-        def comment(self, repo, number, text):
-            self.posted.append(text)
-
-    class C:
-        run_id, run_url, retry_of, retry_incident, bot_gh = "555", "u", "100", 7, Gh()
-    if body is None:
-        C.bot_gh.comments = lambda repo, number: []
-        cli._claim_the_retry(C())                                 # writes the claim
-        body = C.bot_gh.posted[-1]
-    assert af.claimed_by([{"body": body, "user": user}]) == claim
 
 
 # ------------------------------------------------------------------ a red builder is not a fault
@@ -1027,13 +1109,13 @@ def test_only_a_rehearsal_that_would_publish_is_refused_at_the_plan(ref, need, r
 # ------------------------------- the obligation, across its whole lifetime
 
 def test_a_hold_that_owes_a_retry_keeps_the_attempt_findable():
-    """`open_attempts` reads OPEN issues, so an attempt that still owes a retry stays open:
+    """`open_attempts` reads OPEN issues, so an attempt whose retry is not sent stays open:
     closed, recovering it would answer 'no attempt to recover' while the policy holds."""
     from bot.attempt import Attempt
     owed = Attempt(run_id="100", state="restored", frozen=["src/LoRaHAM_Daemon"], incident=99)
-    assert owed.unresolved, "a written hold with no claimed retry still owes one"
+    assert owed.unresolved, "a written hold without a retry still owes one"
     owed.retry_run = "200"
-    assert not owed.unresolved, "once a child has taken it, the parent owes nothing"
+    assert not owed.unresolved, "once the retry is sent, the parent owes nothing"
 
 
 def test_an_incident_without_a_written_hold_still_owes():
@@ -1041,20 +1123,6 @@ def test_an_incident_without_a_written_hold_still_owes():
     saying a retry is owed while `frozen` is empty, and that is not settled."""
     from bot.attempt import Attempt
     assert Attempt(run_id="1", state="restored", incident=99).unresolved
-
-
-def test_only_the_designated_retry_passes_its_parents_block():
-    """The real predicate `stage_plan` uses. Leaving the parent open is not enough on its own:
-    the child's own plan rejects unresolved attempts before it ever reaches its claim."""
-    from bot.attempt import Attempt
-    from bot.cli import blocking_attempts
-    parent = Attempt(run_id="100", state="restored", frozen=["src/x"], incident=99)
-    other = Attempt(run_id="555", state="mutated")
-
-    assert blocking_attempts([(1, parent)], "100") == [], "its own retry may pass"
-    assert blocking_attempts([(1, parent)], "") != [], "anything else still stops"
-    assert blocking_attempts([(1, parent), (2, other)], "100") == [(2, other)], \
-        "passing your parent does not let you past an unrelated unresolved attempt"
 
 
 def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatch):
@@ -1076,95 +1144,10 @@ def test_the_issue_state_lookup_is_what_loses_an_obligation(tmp_path, monkeypatc
     found = cli.Ctx.open_attempts(ctx)
     assert [a.run_id for _n, a in found] == ["100"]
     assert found[0][1].unresolved
-    assert cli.blocking_attempts(found, "") != [], "an owed retry blocks an unrelated release"
 
     store.update_issue(cli.BOT, number, state="closed")
     assert cli.Ctx.open_attempts(ctx) == [], "closed is invisible — which is why recovery must " \
                                              "not close an attempt that still owes a retry"
-
-
-def test_recovery_leaves_an_attempt_open_while_it_still_owes_a_retry(tmp_path, monkeypatch):
-    """Through the real `stage_recover`, issue state in a fake store: an attempt closed with
-    an unclaimed retry would be out of reach of every later lookup."""
-    from bot import cli
-    from bot.attempt import Attempt
-
-    store = _IssueStore()
-    att = Attempt(run_id="100", state="mutated", version="0.3.13", base_sha="b" * 40,
-                  candidate_sha="c" * 40, branch="pins/0.3.13-100", regression=["chat"],
-                  moved_keys=["src/LoRaHAM_Daemon"], evidence="the lane")
-    number = store.create_issue(cli.BOT, "attempt 100", att.to_body(), [cli.LABEL])["number"]
-
-    class _Gh(_RedBuilderGh):
-        def ref(self, repo, ref):
-            # `main` is exactly where this attempt started (so the hold is still about the
-            # composition it captured); the tag does not exist, so nothing was released.
-            return "b" * 40 if ref == "heads/main" else ""
-        def is_ancestor(self, repo, a, b):
-            return False
-        def unfinished_runs(self, repo, workflow=""):
-            return []
-        def file_at(self, repo, path, sha):
-            return BUILD_MANIFEST_CHAT
-
-    class _Ctx(_BuildCtx):
-        run_id = "100"
-        def __init__(self, tmp_path):
-            super().__init__(tmp_path, att=att)
-            self.gh = _Gh(b"")
-            self.bot_gh = store
-        def find_attempt(self, wanted=""):
-            return number, self.att
-
-    monkeypatch.setattr(cli, "MANIFEST", "m.toml")
-    monkeypatch.setattr(cli, "git", lambda *a, **k: " M policy.toml" if a and a[0] == "status" else "")
-    monkeypatch.setattr(cli.up, "load_policy",
-                        lambda p: {"source": {"src/LoRaHAM_Daemon": {"track": "tip"}}, "extra": {}})
-    ctx = _Ctx(tmp_path)
-    (tmp_path / "lhpc-release-bot").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "lhpc-release-bot" / "policy.toml").write_text(
-        '[source."src/LoRaHAM_Daemon"]\ntrack = "tip"\n')
-
-    assert cli.stage_recover(ctx, "100") == 0
-    assert att.frozen == ["src/LoRaHAM_Daemon"], "the hold was written"
-    assert att.incident, "an incident was opened"
-    assert not att.retry_run, "and no child has claimed it in this test"
-    assert store.issues[number]["state"] == "open", \
-        "an attempt that still owes its retry must stay findable"
-
-
-BUILD_MANIFEST_CHAT = """
-[[stack]]
-id = "chat"
-  [[stack.component]]
-  id = "loraham-chat"
-  [stack.component.source]
-  path = "src/LoRaHAM_Daemon"
-  pin_commit = "cccccccccccccccccccccccccccccccccccccccc"
-"""
-
-
-def test_the_plan_claims_its_retry_before_either_branch():
-    """A structural guard on ORDER: `_claim_the_retry` comes before the `if not moved:` branch,
-    because a child that finds nothing eligible still dispatches proof."""
-    import inspect
-
-    from bot import cli
-    src = inspect.getsource(cli.stage_plan)
-    claim, branch = src.index("_claim_the_retry(ctx)"), src.index("if not moved:")
-    check = src.index("_check_parent(ctx,")
-    assert claim < branch, "the no-move branch can return without claiming its retry"
-    assert check < branch, \
-        "a child must validate its parent's baseline and holds before either branch"
-    assert check < claim, \
-        "a child that must refuse would consume the one claim the hold is owed"
-
-    # And the frozen-only branch settles its parent BEFORE it raises on a failed proof — a retry
-    # that proved the held composition still fails has discharged its obligation just as much as
-    # one that proved it good.
-    settle = src.index("_settle_parent(ctx, Attempt(")
-    assert settle < src.index('raise Stop("plan", "the held baseline did not pass'), \
-        "a failed baseline proof would leave the parent owing a retry that already ran"
 
 
 # ------------------------------------------- the interruption permutations of an owed retry
@@ -1173,7 +1156,7 @@ def test_the_plan_claims_its_retry_before_either_branch():
     ("before the incident exists",        [],                 0,  "",    False),
     ("after the incident, before the push", [],               99, "",    True),
     ("after the hold was pushed",         ["src/LoRaHAM_Daemon"], 99, "", True),
-    ("after a child claimed it",          ["src/LoRaHAM_Daemon"], 99, "200", False),
+    ("after the retry was sent",          ["src/LoRaHAM_Daemon"], 99, "200", False),
 ])
 def test_where_an_interruption_leaves_the_obligation(stopped_at, frozen, incident, retry_run,
                                                      still_owed):
@@ -1188,37 +1171,10 @@ def test_where_an_interruption_leaves_the_obligation(stopped_at, frozen, inciden
     assert att.unresolved is still_owed, stopped_at
 
 
-def test_a_lost_dispatch_reply_does_not_invent_a_child(tmp_path, monkeypatch):
-    """The parent cannot tell a POST it never sent from one whose reply it lost, so it does not
-    decide — it reads the incident. With no claim there, the attempt still owes its retry, and
-    the next recovery may send one."""
-    from bot import cli
-    ctx = _BuildCtx(tmp_path)
-    # The freeze_ctx fixture's manifest and policy: meshcore, whose inputs this bot may hold.
-    ctx.gh.file_at = lambda repo, path, sha: MANIFEST
-    ctx.clone = lambda repo, ref="", token="": _policy_dir(tmp_path)
-    att = _att()
-    monkeypatch.setattr(cli, "MANIFEST", "m.toml")
-    monkeypatch.setattr(cli, "git", lambda *a, **k: " M policy.toml" if a and a[0] == "status" else "")
-    monkeypatch.setattr(cli.up, "load_policy", lambda p: POLICY_FOR_STAGE)
-    ctx.gh.dispatched = []
-    cli._auto_freeze(ctx, 5, att)
-    assert att.incident, "the incident exists"
-    assert not att.retry_run, "no claim was posted, so no child is asserted"
-    assert att.unresolved, "and the attempt still owes one"
-
-
-def _policy_dir(tmp_path):
-    d = tmp_path / "lhpc-release-bot"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "policy.toml").write_text(STAGE_POLICY_TEXT)
-    return d
-
-
 # ------------------------------------- the whole retry lifecycle, over real issue state
 
 def _held_parent_store():
-    """A parent that wrote a hold, dispatched its retry, and is waiting — as recovery leaves it."""
+    """A parent that wrote a hold and lost its recovery before the retry was sent."""
     from bot import cli
     from bot.attempt import Attempt
     store = _IssueStore()
@@ -1229,142 +1185,6 @@ def _held_parent_store():
     number = store.create_issue(cli.BOT, "attempt 100", parent.to_body(), [cli.LABEL])["number"]
     store.create_issue(cli.BOT, "auto-freeze: meshcore", "held", [af.LABEL])
     return store, number, parent
-
-
-class _ChildCtx(_BuildCtx):
-    """A child run, with the parent's issue state as its only source of truth about the parent."""
-
-    def __init__(self, tmp_path, store, *, run_id="200", retry_of="100"):
-        super().__init__(tmp_path)
-        self.bot_gh = store
-        self.run_id = run_id
-        self.retry_of = retry_of
-        self.retry_incident = "99"
-
-    def open_attempts(self):
-        from bot import cli
-        return cli.Ctx.open_attempts(self)          # the REAL lookup, over real issue state
-
-    def find_attempt(self, wanted=""):
-        return next(((n, a) for n, a in self.open_attempts()
-                     if not wanted or a.run_id == wanted), (0, None))
-
-    def save_attempt(self, number, att):
-        from bot import cli
-        return cli.Ctx.save_attempt(self, number, att)   # the REAL write, into the store
-
-
-def test_a_successful_retry_settles_its_parent_and_unblocks_the_next_run(tmp_path):
-    """The lifecycle, asserted from persisted state.
-
-    The child claims the retry on the incident; its result settles the parent.
-    Parent recovery can also record that claim as `retry_run`. An unresolved
-    parent blocks the next ordinary release.
-    """
-    from bot import cli
-    store, number, _ = _held_parent_store()
-    ctx = _ChildCtx(tmp_path, store)
-
-    # Before: the parent owes its retry, and an unrelated run is blocked by it.
-    before = cli.Ctx.open_attempts(ctx)
-    assert [a.run_id for _n, a in before] == ["100"] and before[0][1].unresolved
-    assert cli.blocking_attempts(before, "") != [], "an owed retry blocks an unrelated release"
-    assert cli.blocking_attempts(before, "100") == [], "but not the child it is owed from"
-
-    # The child claims, then finishes its proof.
-    cli._claim_the_retry(ctx)
-    proof = {"repo": "makrohard/loraham-pi-control", "id": 555, "workflow": 3,
-             "attempt": 1, "sha": "b" * 40}
-    cli._settle_parent(ctx, Attempt(run_id="200", retry_of="100"),
-                       "held baseline passed", proof=proof)
-
-    # After: read back from the issue store, not from the object we mutated.
-    assert store.issues[number]["state"] == "closed"
-    settled = cli.record_of_labelled_issue(number, store.issues[number]["body"])
-    assert settled.retry_run == "200", "the parent must name the child that discharged it"
-    assert settled.runs.get("baseline", {}).get("id") == 555, \
-        "the proof execution must be durable, not a local variable in the run that made it"
-    assert not settled.unresolved
-    assert cli.Ctx.open_attempts(ctx) == [], "and the next ordinary run is no longer blocked"
-    # The claim is on the incident, addressed exactly as the code addresses it.
-    assert any(af.CLAIM in c["body"] for c in store.comments(cli.BOT, ctx.retry_incident))
-
-
-def test_a_failed_proof_also_discharges_the_obligation(tmp_path):
-    """A retry that proved the held composition still fails has done its job. What differs is
-    what a maintainer does next, not who owes the work — and a settled hold must not keep
-    blocking unrelated releases."""
-    from bot import cli
-    store, number, _ = _held_parent_store()
-    ctx = _ChildCtx(tmp_path, store)
-    cli._settle_parent(ctx, Attempt(run_id="200", retry_of="100"), "held baseline FAILED")
-
-    settled = cli.record_of_labelled_issue(number, store.issues[number]["body"])
-    assert settled.retry_run == "200" and not settled.unresolved
-    assert any("FAILED" in n for n in settled.notes), "the outcome must be readable afterwards"
-    assert store.issues[number]["state"] == "closed"
-
-
-def test_a_child_cancelled_after_claiming_leaves_the_obligation_with_the_parent(tmp_path):
-    """The reason settlement is not done at claim time. A run that claims and then dies must not
-    take the obligation with it."""
-    from bot import cli
-    store, number, _ = _held_parent_store()
-    ctx = _ChildCtx(tmp_path, store)
-    cli._claim_the_retry(ctx)                     # ... and then nothing else happens
-
-    still = cli.record_of_labelled_issue(number, store.issues[number]["body"])
-    assert still.unresolved, "a claim alone must not settle anything"
-    assert store.issues[number]["state"] == "open"
-    assert cli.blocking_attempts(cli.Ctx.open_attempts(ctx), "") != []
-
-
-def test_a_second_child_cannot_take_a_claimed_retry(tmp_path):
-    """One hold, one retry. A duplicate dispatch or a resume that raced finds the claim."""
-    from bot import cli
-    store, _number, _ = _held_parent_store()
-    cli._claim_the_retry(_ChildCtx(tmp_path, store, run_id="200"))
-    with pytest.raises(cli.Stop) as stop:
-        cli._claim_the_retry(_ChildCtx(tmp_path, store, run_id="201"))
-    assert "already claimed" in str(stop.value.observed)
-
-
-def test_settling_a_parent_that_is_gone_is_harmless(tmp_path):
-    """Settled by hand, or thawed and closed while the child ran."""
-    from bot import cli
-    store, number, _ = _held_parent_store()
-    store.update_issue(cli.BOT, number, state="closed")
-    cli._settle_parent(_ChildCtx(tmp_path, store), Attempt(run_id="200", retry_of="100"),
-                       "held baseline passed")   # must not raise
-
-
-def test_the_proof_answers_for_the_parents_ref_not_this_runs_environment(tmp_path, monkeypatch):
-    """A retry dispatched by hand, or re-dispatched with different inputs, must still prove the
-    composition its PARENT held. Reading the ref from this run's environment is the same class of
-    mistake as reading a child's publication mode from it."""
-    from bot import cli
-    store, _number, _ = _held_parent_store()
-    ctx = _ChildCtx(tmp_path, store)
-    monkeypatch.setenv("LHPC_REF", "some/other-branch")
-
-    # The parent in the fixture was planned from `main`.
-    assert cli._parent_ref(ctx) == "main"
-
-    # And when the parent was a rehearsal, the child answers for THAT.
-    from bot.attempt import Attempt
-    reh = Attempt(run_id="300", state="restored", frozen=["src/x"], incident=98,
-                  base_ref="rehearsal/somewhere")
-    store.create_issue(cli.BOT, "attempt 300", reh.to_body(), [cli.LABEL])
-    assert cli._parent_ref(_ChildCtx(tmp_path, store, run_id="301", retry_of="300")) \
-        == "rehearsal/somewhere"
-
-    # And the frozen-only branch must actually ASK it. Structural, because the defect is a
-    # substitution: `base_ref()` reads this run's environment and is otherwise interchangeable.
-    import inspect
-    src = inspect.getsource(cli.stage_plan)
-    call = src[src.index("_verify_baseline("):]
-    call = call[:call.index("\n", call.index(")"))]
-    assert "_parent_ref(ctx)" in call, f"the proof must answer for the parent's ref: {call}"
 
 
 def test_an_unrecorded_execution_field_refuses_rather_than_passes():
@@ -1382,7 +1202,7 @@ def test_an_unrecorded_execution_field_refuses_rather_than_passes():
 
 
 def test_the_frozen_only_branch_is_actually_driven(tmp_path, monkeypatch):
-    """Baseline verification dispatches at the ref and returns the execution record."""
+    """Baseline verification dispatches at the ref."""
     from bot import cli
 
     seen = {}
@@ -1414,12 +1234,11 @@ def test_the_frozen_only_branch_is_actually_driven(tmp_path, monkeypatch):
     ctx = _BuildCtx(tmp_path)
     ctx.gh = _Gh(b"")
     ctx.run_id = "200"
-    verdict, proof = cli._verify_baseline(ctx, [], "main")
+    verdict = cli._verify_baseline(ctx, [], "main")
 
     assert verdict == "passed", "every required case was present and green"
     assert seen["dispatched_at"] == "main", \
         f"dispatched at {seen['dispatched_at']!r} — a commit SHA is refused by workflow_dispatch"
-    assert proof and proof["id"] == 4242, "the execution must come back for the parent's record"
 
 
 CASE_JSON = json.dumps({"required_cases": ["test_release_kiss", "test_release_chat"]})
@@ -1437,19 +1256,8 @@ def test_a_baseline_that_could_not_be_read_is_unproven_not_failed(tmp_path):
 
     ctx = _BuildCtx(tmp_path)
     ctx.gh = _NoRef(b"")
-    verdict, proof = cli._verify_baseline(ctx, [], "main")
-    assert verdict == "unproven" and proof == {}
-
-
-def test_an_unproven_baseline_leaves_the_obligation_where_it_was():
-    """Structural: the frozen-only branch must settle on a MEASURED verdict only."""
-    import inspect
-
-    from bot import cli
-    src = inspect.getsource(cli.stage_plan)
-    settle = src.index("_settle_parent(ctx, Attempt(")
-    guard = src.rindex("if verdict != \"unproven\":", 0, settle)
-    assert guard < settle, "an unmeasured baseline must not discharge the retry"
+    verdict = cli._verify_baseline(ctx, [], "main")
+    assert verdict == "unproven"
 
 
 def _baseline_gh(*, junit=None, cases=CASE_JSON, refs=("b" * 40,), red=()):
@@ -1509,7 +1317,7 @@ def test_evidence_this_bot_could_not_read_is_unproven_not_failed(tmp_path, what,
     from bot import cli
     ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh(**kwargs)
-    verdict, _proof = cli._verify_baseline(ctx, [], "main")
+    verdict = cli._verify_baseline(ctx, [], "main")
     assert verdict == "unproven", f"{what}: nothing was measured, so nothing may be blamed"
 
 
@@ -1519,19 +1327,20 @@ def test_a_required_case_the_lane_reported_red_is_a_measured_failure(tmp_path):
     from bot import cli
     ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh(red=("test_release_chat",))
-    verdict, proof = cli._verify_baseline(ctx, [], "main")
-    assert verdict == "failed" and proof, "a red case is measured, and settles the retry"
+    verdict = cli._verify_baseline(ctx, [], "main")
+    assert verdict == "failed", "a red case is measured"
 
 
 # ------------------------------------------------- the repair path, not the happy path
 
 
-def _released_child(store, *, run_id="200", retry_of="100", retry_incident=0):
-    """A child that RELEASED and owes nothing — the state `finish` is pointed at."""
+def _released_child(store, *, run_id="200", retry_of="100", retry_incident=0,
+                    state="image-published", image_tag="v0.3.15"):
+    """A child that RELEASED; by default it owes nothing, the state `finish` is pointed at."""
     from bot import cli
-    child = Attempt(run_id=run_id, retry_of=retry_of, state="image-published",
+    child = Attempt(run_id=run_id, retry_of=retry_of, state=state,
                     version="0.3.15", base_sha="b" * 40, candidate_sha="d" * 40,
-                    integration="pr", image_tag="v0.3.15")
+                    integration="pr", image_tag=image_tag)
     if retry_incident:
         child.retry_incident = retry_incident   # as the plan records it from its dispatch
     number = store.create_issue(cli.BOT, f"attempt {run_id}", child.to_body(), [cli.LABEL])
@@ -1566,69 +1375,6 @@ class _FinishCtx(_BuildCtx):
     def save_attempt(self, number, att):
         from bot import cli
         return cli.Ctx.save_attempt(self, number, att)
-
-
-def test_a_hand_run_finish_still_settles_the_parent(tmp_path):
-    """`finish` on the released child, with no retry inputs, settles the parent.
-
-    The identity comes from the child's record, not from `ctx.retry_of` / `ctx.run_id`: else the
-    parent keeps an empty `retry_run`, stays unresolved and blocks every later release, and
-    `recover` on it refuses because the version it names is held by the child's commit.
-    """
-    from bot import cli
-    store, parent_number, _ = _held_parent_store()
-    child_number, child = _released_child(store)
-    ctx = _FinishCtx(tmp_path, store, "200")
-
-    assert cli.blocking_attempts(cli.Ctx.open_attempts(ctx), "") != [], "parent blocks first"
-
-    cli.stage_finalize(ctx)
-
-    parent = cli.record_of_labelled_issue(parent_number, store.issues[parent_number]["body"])
-    assert parent.retry_run == "200", \
-        f"the parent must name the CHILD that discharged it, not the finish run: {parent.retry_run!r}"
-    assert not parent.unresolved
-    assert store.issues[parent_number]["state"] == "closed", "and the parent must be closed"
-    assert store.issues[child_number]["state"] == "closed", "the child too"
-    assert cli.blocking_attempts(cli.Ctx.open_attempts(ctx), "") == [], \
-        "the next ordinary release must no longer be blocked"
-
-
-def test_an_interruption_between_the_two_terminal_writes_leaves_the_child_findable(tmp_path):
-    """The ORDER of the two terminal writes: settle the parent, then close the child.
-
-    Attempt lookup searches OPEN issues: with the child closed first, a failure before the parent
-    is settled leaves the parent owing a retry and the child unreachable.
-
-    The failure is injected at the SETTLEMENT, which is the only place that distinguishes the two
-    orders: settle-then-close leaves the child open for the repeat run, close-then-settle has
-    already thrown it away. Injecting at the child's close instead would pass under either order
-    and prove nothing.
-    """
-    from bot import cli
-    store, parent_number, _ = _held_parent_store()
-    child_number, _ = _released_child(store)
-    ctx = _FinishCtx(tmp_path, store, "200")
-
-    real_update = store.update_issue
-    def fail_when_settling_the_parent(repo, number, **kw):
-        if number == parent_number:
-            raise RuntimeError("connection reset")
-        return real_update(repo, number, **kw)
-    store.update_issue = fail_when_settling_the_parent
-
-    with pytest.raises(RuntimeError):
-        cli.stage_finalize(ctx)
-
-    assert store.issues[child_number]["state"] == "open", \
-        "the child must still be findable: settlement has to be attempted BEFORE it is closed"
-    store.update_issue = real_update
-
-    repeat = _FinishCtx(tmp_path, store, "200")
-    cli.stage_finalize(repeat)                                   # the repair run
-    assert store.issues[child_number]["state"] == "closed"
-    assert store.issues[parent_number]["state"] == "closed"
-    assert cli.blocking_attempts(cli.Ctx.open_attempts(repeat), "") == []
 
 
 @pytest.mark.parametrize("stage", ["integrate", "image"])
@@ -1705,7 +1451,7 @@ def test_red_evidence_from_an_untrustworthy_run_is_unproven_not_failed(tmp_path,
     from bot import cli
     ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh_invalid(**kwargs)
-    verdict, _proof = cli._verify_baseline(ctx, [], "main")
+    verdict = cli._verify_baseline(ctx, [], "main")
     assert verdict == "unproven", f"{what}: nothing trustworthy was measured, so nothing may be blamed"
 
 
@@ -1715,11 +1461,11 @@ def test_the_controls_still_settle(tmp_path):
     from bot import cli
     ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh_invalid()                       # valid identity, red case
-    assert cli._verify_baseline(ctx, [], "main")[0] == "failed"
+    assert cli._verify_baseline(ctx, [], "main") == "failed"
 
     ctx2 = _BuildCtx(tmp_path)
     ctx2.gh = _baseline_gh_invalid(conclusion="success", red=())
-    assert cli._verify_baseline(ctx2, [], "main")[0] == "passed"
+    assert cli._verify_baseline(ctx2, [], "main") == "passed"
 
 
 def test_a_doubly_red_baseline_is_failed_not_unproven(tmp_path):
@@ -1732,7 +1478,7 @@ def test_a_doubly_red_baseline_is_failed_not_unproven(tmp_path):
     from bot import cli
     ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh_invalid(also_red=("testlab",))
-    verdict, _proof = cli._verify_baseline(ctx, [], "main")
+    verdict = cli._verify_baseline(ctx, [], "main")
     assert verdict == "failed", "lane red AND an ordinary required job red is a measured failure"
 
 
@@ -1741,28 +1487,12 @@ def test_an_ordinary_job_red_on_its_own_is_still_failed(tmp_path):
     from bot import cli
     ctx = _BuildCtx(tmp_path)
     ctx.gh = _baseline_gh_invalid(conclusion="success", red=(), also_red=("testlab",))
-    assert cli._verify_baseline(ctx, [], "main")[0] == "failed"
-
-
-def test_a_hand_run_finish_still_tells_the_incident_what_happened(tmp_path):
-    """A hand-run `finish` carries no incident number either: the incident is still told the
-    retry released, so it does not show a retry owed for ever."""
-    from bot import cli
-    store, _parent_number, parent = _held_parent_store()
-    _child_number, _child = _released_child(store)
-    ctx = _FinishCtx(tmp_path, store, "200")
-
-    cli.stage_finalize(ctx)
-
-    said = [c["body"] for c in store.comments(cli.BOT, parent.incident)]
-    assert any("Retry 200:" in b and "released" in b for b in said), \
-        f"the incident must be told, with the CHILD's id, not the finish run's: {said}"
-    assert not any("Retry 900:" in b for b in said), "never the finish run's own id"
+    assert cli._verify_baseline(ctx, [], "main") == "failed"
 
 
 def test_a_hand_run_finish_after_the_parent_closed_still_tells_the_incident(tmp_path):
-    """Recovery closes the parent once its retry claimed the hold. A later hand-run `finish` of
-    that retry finds no open parent; the child's own record names the incident instead."""
+    """Recovery closes the parent once its retry is sent, and a hand-run `finish` carries no retry
+    inputs: the child's own record names the incident."""
     from bot import cli
     store, parent_number, parent = _held_parent_store()
     store.update_issue(cli.BOT, parent_number, state="closed")
