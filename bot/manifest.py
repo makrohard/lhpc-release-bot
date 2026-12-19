@@ -309,6 +309,34 @@ def set_build_input(manifest_text: str, name: str, old: str, new: str) -> str:
     return pat.sub(lambda mm: mm.group(1) + new + mm.group(3), manifest_text, count=1)
 
 
+# The pip versions the bot moves by package name: policy entry -> (package, the build input LHPC
+# records for it, None when it records none).
+PIP_PINS = {"sbapp": ("sbapp", "sbapp"),
+            "platformio": ("platformio", None),
+            "meshtastic-decoder-crypto": ("pycryptodomex", "meshtastic-decoder-crypto")}
+
+
+def pip_version(manifest_text: str, package: str) -> str:
+    """The one version every install requirement `"<package>==<version>"` names. The template of a
+    recorded input (`"sbapp=={value}"`) is none."""
+    found = set(re.findall(rf'"{re.escape(package)}==([^"{{}}]+)"', manifest_text))
+    if len(found) != 1:
+        raise Unreadable(f"the manifest installs no single version of {package} "
+                         f"({', '.join(sorted(found)) or 'none'})")
+    return found.pop()
+
+
+def set_pip_pin(manifest_text: str, package: str, old: str, new: str, build_input=None) -> str:
+    """Move every install requirement of `package`, every text that says `<package> <old>` (any
+    case), and the recorded build input."""
+    if (pinned := pip_version(manifest_text, package)) != old:
+        raise ValueError(f"the manifest installs {package} {pinned}, not {old}")
+    text = manifest_text.replace(f'"{package}=={old}"', f'"{package}=={new}"')
+    text = re.sub(rf"(?i)(?<![\w.-])({re.escape(package)} ){re.escape(old)}(?!\.?\w)",
+                  lambda m: m[1] + new, text)
+    return set_build_input(text, build_input, old, new) if build_input else text
+
+
 def set_meshtastic_web(manifest_text: str, old: str, new: str, sha256: str) -> str:
     """Move the web-client pin: the version in the argv, the digest beside it, and the version
     in the announcement.

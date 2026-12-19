@@ -6,10 +6,20 @@ tested rather than GitHub.
 """
 from __future__ import annotations
 
+import pathlib
+
 import pytest
 
 from bot.manifest import Source
-from bot.upstream import Finding, examine, examine_extra, newest_version_tag, policy_gaps
+from bot.upstream import (
+    Finding,
+    examine,
+    examine_extra,
+    load_policy,
+    newest_version_tag,
+    policy_gaps,
+    unpaired,
+)
 
 
 class FakeRemote:
@@ -152,6 +162,39 @@ def test_an_extra_release_input_moves_when_it_tracks_releases():
                                    "track": "release"}, "0.14.12",
                       FakeRemote([A], releases=[{"tag": "v0.14.13"}]))
     assert f.status == "move" and f.candidate == "0.14.13"
+
+
+@pytest.mark.parametrize("installed, pypi, tags, held, kept", [
+    ("1.0", "1.1", {"1.0": A, "v1.1": B}, "", {}),
+    ("1.1", "1.1", {"1.0": A, "v1.1": B}, "", {}),
+    ("1.0", "1.0", {"1.0": A}, "", {}),
+    ("1.0", "1.1", {"1.0": A}, "", {"extra.sbapp": "whose newest is 1.0"}),
+    ("1.0", "1.0", {"1.0": A, "1.1": B}, "", {"src/sideband": "whose newest is 1.0"}),
+    ("1.0", "1.2", {"1.0": A, "1.1": B}, "",
+     {"extra.sbapp": "whose newest is 1.1", "src/sideband": "whose newest is 1.2"}),
+    ("1.0", "", {"1.0": A, "1.1": B}, "", {"src/sideband": "cannot move in this run (skipped)"}),
+    ("1.0", "1.1", {"1.0": A, "1.1": B}, "app", {"src/sideband": "cannot move in this run (frozen)"}),
+    ("1.0", "1.1", {"1.0": A, "1.1": B}, "src", {"extra.sbapp": "cannot move in this run (frozen)"}),
+], ids=["both-move", "app-there-already", "nothing-new", "only-pypi", "only-the-tag",
+        "different-versions", "app-unreadable", "app-held", "checkout-held"])
+def test_an_app_and_its_checkout_move_only_as_a_pair(installed, pypi, tags, held, kept):
+    """With the real policy's entry of the Sideband app."""
+    rule = load_policy(pathlib.Path(__file__).parents[1] / "policy.toml")["extra"]["sbapp"]
+    remote = FakeRemote([A, B], tags=tags)
+    remote.latest_pypi = lambda package: pypi
+    hold = {"freeze": "broken"}
+    found = [examine(src(A, path="src/sideband", tag="1.0"),
+                     {"track": "tag", **(hold if held == "src" else {})}, remote),
+             examine_extra("sbapp", {**rule, **(hold if held == "app" else {})}, installed, remote)]
+    got = unpaired(found, {"other": {"kind": "pypi"}, "sbapp": rule})
+    assert got.keys() == kept.keys()
+    assert all(why in got[key] for key, why in kept.items())
+
+
+def test_a_pair_with_a_source_the_policy_does_not_name_is_a_gap():
+    policy = {"source": {"src/a": {}}, "extra": {"x": {}, "app": {"with": "src/gone"}}}
+    assert policy_gaps(policy, ["src/a"]) == [
+        "extra.app: `with` names src/gone, which has no rule in policy.toml"]
 
 
 def test_an_older_release_than_the_pin_keeps_the_pin():

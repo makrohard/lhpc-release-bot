@@ -6,6 +6,8 @@ for what it must do (move every consumer) and for what it must NOT do (touch any
 """
 from __future__ import annotations
 
+import pathlib
+
 import pytest
 
 from bot.manifest import (
@@ -305,7 +307,7 @@ def test_a_web_move_on_the_own_component_layout_edits_the_fetch_step_and_rebuild
     assert meshtastic_web(out) == ("2.8.0", "a" * 64)
     changed = [b for a, b in zip(C3.splitlines(), out.splitlines(), strict=True) if a != b]
     assert len(changed) == 1 and "web client v2.8.0" in changed[0]
-    assert cli.binary_rebuilds(binary_stacks(out), recorded_inputs(out), moved) == []
+    assert cli.binary_rebuilds(binary_stacks(out), recorded_inputs(out), moved, {}) == []
 
 
 def test_a_web_fetch_in_meshtasticd_without_its_recorded_input_is_still_refused():
@@ -322,6 +324,46 @@ def test_a_web_fetch_in_meshtasticd_without_its_recorded_input_is_still_refused(
     assert 'name = "meshtastic-web"' not in legacy
     with pytest.raises(Unreadable, match="records no build_input"):
         set_meshtastic_web(legacy, "2.7.2", "2.8.0", "a" * 64)
+
+
+PIPS = (pathlib.Path(__file__).with_name("manifest_pip_pins.toml")).read_text()
+
+
+def _pip_move(entry, old, new="9.8.7"):
+    from bot.upstream import Finding
+    return Finding(key=f"extra.{entry}", track="release", status="move", current=old, candidate=new)
+
+
+@pytest.mark.parametrize("entry, package, old, places, rebuilt", [
+    ("sbapp", "sbapp", "2.3.2", 3, []),
+    ("platformio", "PlatformIO", "6.2.0", 2, ["meshcom", "meshtastic"]),
+    ("meshtastic-decoder-crypto", "pycryptodomex", "3.24.2", 2, ["meshtastic"])])
+def test_a_pip_version_moves_wherever_the_manifest_states_it(entry, package, old, places, rebuilt):
+    """Every install line, announcement and recorded value; no other version that merely contains
+    the old one. The binaries follow the real policy."""
+    from bot import cli
+    from bot.manifest import binary_stacks, recorded_inputs
+    from bot.upstream import load_policy
+    neighbours = f"# {package} 1{old}, {package} {old}.1, {package} {old}rc1, my-{package} {old}\n"
+    moved = [_pip_move(entry, old)]
+    out = cli.edit_manifest(PIPS + neighbours, moved, None)
+    changed = [(a, b) for a, b in zip((PIPS + neighbours).splitlines(), out.splitlines(), strict=True)
+               if a != b]
+    assert len(changed) == places
+    assert all(old not in b and b.replace("9.8.7", old) == a for a, b in changed)
+    extras = load_policy(pathlib.Path(__file__).parents[1] / "policy.toml")["extra"]
+    assert cli.binary_rebuilds(binary_stacks(out), recorded_inputs(out), moved, extras) == rebuilt
+
+
+@pytest.mark.parametrize("broken, why", [
+    (PIPS.replace("platformio==6.2.0", "platformio==6.1.0", 1), "no single version of platformio"),
+    (PIPS.replace("platformio==6.2.0", "platformio"), "no single version of platformio"),
+    (PIPS.replace("platformio==6.2.0", "platformio==6.1.0"), "installs platformio 6.1.0, not 6.2.0"),
+], ids=["one-of-two-installs-differs", "only-the-announcement-is-left", "another-version"])
+def test_a_pip_version_the_install_lines_do_not_agree_on_is_not_moved(broken, why):
+    from bot import cli
+    with pytest.raises(ValueError, match=why):
+        cli.edit_manifest(broken, [_pip_move("platformio", "6.2.0")], None)
 
 
 def test_the_dry_run_reports_the_rebuild_decision():

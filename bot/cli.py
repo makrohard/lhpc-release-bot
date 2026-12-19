@@ -391,13 +391,15 @@ def _findings(ctx: Ctx, manifest_text: str, policy: dict, dev_manifest_text: str
     found = [up.examine(s, policy["source"][s.path], remote) for s in sources]
     current = {"graywolf": mf.graywolf_version(manifest_text),
                "meshtastic-web": mf.meshtastic_web(manifest_text)[0],
-               "meshtastic-cli": mf.meshtastic_cli(manifest_text)}
+               "meshtastic-cli": mf.meshtastic_cli(manifest_text),
+               **{name: mf.pip_version(manifest_text, mf.PIP_PINS[name][0])
+                  for name in policy.get("extra", {}) if name in mf.PIP_PINS}}
     for name, rule in policy.get("extra", {}).items():
         if rule.get("kind") == "lhpc-lock":         # LHPC's own libraries (bot/pins_check.py)
             found.append(_lock_finding(name, rule, lhpc, remote, lock_of))
         else:
             found.append(up.examine_extra(name, rule, current.get(name, ""), remote))
-    return found, remote
+    return _keep(found, up.unpaired(found, policy.get("extra", {})), sources, remote), remote
 
 
 def _lock_finding(name: str, rule: dict, lhpc: Path, remote, lock_of):
@@ -895,7 +897,8 @@ def stage_plan(ctx: Ctx) -> int:
     ctx.summary(f"binary index: `{binary_index}`")
     # Decided BEFORE the dry-run exit, so a dry run shows which binaries the move republishes.
     need = binary_rebuilds(mf.binary_stacks(manifest_p.read_text()),
-                           mf.recorded_inputs(manifest_p.read_text()), moved)
+                           mf.recorded_inputs(manifest_p.read_text()), moved,
+                           policy.get("extra", {}))
     ctx.summary(f"binaries to rebuild: {', '.join(need) or 'none'}")
 
     if ctx.mode == "dry-run":
@@ -1232,10 +1235,10 @@ def _judge_build(ctx: Ctx, att: Attempt, number: int, unit: str, run: dict, entr
 
 
 def edit_manifest(text: str, moved, web_digest) -> str:
-    """The candidate's manifest text: every moved commit pin, then the web client and the CLI
-    (`web_digest(version)` = the sha256 of that release's `build.tar`). Graywolf is moved by the
-    caller, which also edits its fetch script. Raises `mf.Unreadable` when the manifest cannot
-    carry a move."""
+    """The candidate's manifest text: every moved commit pin, then the web client, the CLI and the
+    pip versions (`web_digest(version)` = the sha256 of that release's `build.tar`). Graywolf is
+    moved by the caller, which also edits its fetch script. Raises `mf.Unreadable` when the manifest
+    cannot carry a move."""
     for f in moved:
         if not f.key.startswith("extra."):
             text = mf.set_pin(text, f.key, f.candidate, f.tag)
@@ -1245,10 +1248,14 @@ def edit_manifest(text: str, moved, web_digest) -> str:
         text = mf.set_meshtastic_web(text, web.current, web.candidate, web_digest(web.candidate))
     if cli:
         text = mf.set_meshtastic_cli(text, cli.current, cli.candidate)
+    for f in moved:
+        if (name := f.key.removeprefix("extra.")) in mf.PIP_PINS:
+            package, build_input = mf.PIP_PINS[name]
+            text = mf.set_pip_pin(text, package, f.current, f.candidate, build_input)
     return text
 
 
-def binary_rebuilds(binary_stacks: dict, recorded: dict, moved) -> list:
+def binary_rebuilds(binary_stacks: dict, recorded: dict, moved, extras: dict) -> list:
     """Which published binaries this candidate makes stale.
 
     A moved component pin makes stale every artifact that COVERS it — that is the pins-must-match
@@ -1259,7 +1266,8 @@ def binary_rebuilds(binary_stacks: dict, recorded: dict, moved) -> list:
     republishes every binary stack whose covered components RECORD it (`recorded`, read from the
     candidate's manifest). The rule follows the manifest: a renamed stack is still the one
     rebuilt, and a value no artifact records any more (the web client as its own component)
-    republishes nothing.
+    republishes nothing. LHPC records no PlatformIO version, so its policy entry (`extras`)
+    names the stacks it builds (`rebuilds`).
     """
     moved_components = {c for f in moved for c in f.consumers}
     need = {s for s, covers in binary_stacks.items() if moved_components.intersection(covers)}
@@ -1267,6 +1275,7 @@ def binary_rebuilds(binary_stacks: dict, recorded: dict, moved) -> list:
         if f.key.startswith("extra."):
             name = f.key.split(".", 1)[1]
             need |= {s for s, names in recorded.items() if name in names}
+            need |= set(extras.get(name, {}).get("rebuilds", ()))
     return sorted(need)
 
 

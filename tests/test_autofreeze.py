@@ -149,6 +149,13 @@ def test_the_libraries_are_held_only_when_no_blamed_stack_moved():
     assert held == {} and "moved nothing this run" in why
 
 
+def test_an_input_of_two_stacks_is_held_with_either():
+    policy = {**POLICY, "extra": {"platformio": {"kind": "pypi", "track": "release"}}}
+    for stack, other in (("meshtastic", "meshcom"), ("meshcom", "meshtastic")):
+        held, _ = af.decide([stack], ["extra.platformio"], MANIFEST, policy)
+        assert held == {stack: {"extra.platformio": f"holds {stack}; shared with {other}"}}
+
+
 def test_an_owned_input_is_not_held_on_its_own():
     keys = af.stack_inputs(MANIFEST, ["meshtastic"], POLICY)
     assert "extra.qemu-esp" not in keys

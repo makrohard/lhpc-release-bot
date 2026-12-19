@@ -121,6 +121,26 @@ package = "meshtastic"
 track = "release"
 why = "a pip version in a build step; the venv is built on the box, but the VERSION is recorded in the completion marker the artifact ships, so moving it forces a meshtastic republish too"
 
+[extra.meshtastic-decoder-crypto]
+kind = "pypi"
+package = "pycryptodomex"
+track = "release"
+why = "a pip version beside the CLI's; LHPC records it in the completion marker the artifact ships, so moving it forces a meshtastic republish too"
+
+[extra.platformio]
+kind = "pypi"
+package = "platformio"
+track = "release"
+rebuilds = ["meshtastic", "meshcom"]
+why = "the build tool of both stacks; LHPC does not record its version, so the binaries to republish are named here"
+
+[extra.sbapp]
+kind = "pypi"
+package = "sbapp"
+track = "release"
+with = "src/sideband"
+why = "the Sideband app from PyPI; it and the Sideband checkout move only as a pair, to the same version"
+
 [extra.qemu-esp]
 kind = "owned-by-pin"
 owner = "src/meshcom-qemu-raspi"

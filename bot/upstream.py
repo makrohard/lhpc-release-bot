@@ -160,6 +160,9 @@ def policy_gaps(policy: dict, pinned_paths, dev_paths=()) -> list:
     gaps = [f"{p}: pinned in the manifest, absent from policy.toml" for p in sorted(actual - declared)]
     gaps += [f"{p}: in policy.toml, no longer pinned in the manifest"
              for p in sorted(declared - actual - set(dev_paths))]
+    gaps += [f"extra.{name}: `with` names {rule['with']}, which has no rule in policy.toml"
+             for name, rule in policy.get("extra", {}).items()
+             if "with" in rule and rule["with"] not in declared]
     # A malformed hold is as fatal as a missing rule, and for the same reason: it decides whether
     # an input moves, so it must never be guessed at.
     return gaps + freeze_problems(policy)
@@ -361,6 +364,27 @@ def _unreadable(exc: Exception, base: dict) -> Finding:
     if UNREACHABLE.search(str(exc)):
         return Finding(status="skipped", detail=f"not reachable this run, pin kept ({exc})", **base)
     return Finding(status="fault", detail=str(exc), **base)
+
+
+def unpaired(found, extras: dict) -> dict:
+    """{key: why} of every move to leave out because its partner does not make it too. An extra
+    with `with = "<source path>"` and that source move only as a pair: both can move, or are there
+    already, and both name the same version."""
+    by_key, kept = {f.key: f for f in found}, {}
+    for name, rule in extras.items():
+        if "with" not in rule:
+            continue
+        a, b = pair = by_key[f"extra.{name}"], by_key[rule["with"]]
+        goal = {f.key: f.tag.removeprefix("v") if f.status in ("move", "at-pin") else ""
+                for f in pair}
+        if goal[a.key] == goal[b.key]:
+            continue
+        for f, other in (pair, pair[::-1]):
+            if f.moves:
+                kept[f.key] = f"it moves only together with `{other.key}`, " + (
+                    f"whose newest is {goal[other.key]}" if goal[other.key]
+                    else f"which cannot move in this run ({other.status})")
+    return kept
 
 
 def _repo_of(remote_url: str) -> str:

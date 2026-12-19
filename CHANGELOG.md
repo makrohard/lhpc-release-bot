@@ -4,6 +4,8 @@ Milestones only.
 
 ## Unreleased
 
+- The Sideband app, PlatformIO and the Meshtastic decoder's `pycryptodomex` follow PyPI. The app and
+  the Sideband checkout move only together, to the same version.
 - A red CI job, lane case or Pi build holds the stack it names although other jobs are red too;
   when no named stack moved but a test was measured red, LHPC's moved libraries are held.
 - The retry after a hold is an ordinary full run and may hold another stack, up to three retries in

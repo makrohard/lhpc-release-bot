@@ -56,6 +56,15 @@ version and below its next major. A newer major is only named in the run summary
 so is a library the refresh adds or drops: the committed lock then ships, and a person recompiles
 it on `dev` with the bot's own command and releases it.
 
+Beside the Meshtastic CLI, three pip versions follow PyPI: `sbapp` (the Sideband app),
+`platformio` and `meshtastic-decoder-crypto` (the package `pycryptodomex`). A move changes every
+install line, announcement and recorded value of the manifest.
+
+- `with` in a `policy.toml` entry makes it a pair with a git source. The Sideband app and its checkout
+  move only together, to the same version; if one of them cannot, or names another version, both stay.
+- `rebuilds` names the stacks whose binaries a move republishes when LHPC records no such version:
+  `platformio` builds the Meshtastic and the MeshCom binary.
+
 **It does not move the daemon, RadioLib or the shared chat source.** Not because they are
 risky, but because the lab SUBSTITUTES them: its manifest overlay retargets those two sources at
 local fakes, so a moved pin would not be exercised by one instruction. Those pins move by hand,
@@ -76,7 +85,7 @@ stack, because the lab has more than one backend:
 
 So a green lane is real evidence for the last three and evidence against a fake for the rest.
 
-**Two pins that are not git sources are moved.** The Meshtastic browser client is named in the
+**The Meshtastic browser client and CLI are not git sources.** The client is named in the
 manifest by release version and by the sha256 of that release's `build.tar`; the bot fetches the
 archive, hashes it and moves both. The Meshtastic CLI is a pip version in a build step, and its
 venv is built on the box, so the box installs the new CLI itself. LHPC records both versions as

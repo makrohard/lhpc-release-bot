@@ -292,9 +292,8 @@ def test_the_plan_writes_the_refreshed_lock_under_its_header(origin, tmp_path, m
     monkeypatch.setattr(cli.pins, "run", pip)
     monkeypatch.setattr(cli.up.Remote, "latest_pypi",
                         staticmethod(lambda package: {"cryptography": "51.0.1"}.get(package, "")))
-    monkeypatch.setattr(cli.up, "examine_extra", lambda name, rule, current, remote: Finding(
-        key=f"extra.{name}", track=rule.get("track", ""), status="at-pin"))
-    monkeypatch.setattr(cli.up, "policy_gaps", lambda *a, **k: [])
+    monkeypatch.setattr(cli.up, "load_policy", lambda path: {
+        "source": {}, "extra": {"lhpc-libraries": dict(LIB_RULE)}})
     monkeypatch.setattr(cli.mf, "pinned_sources", lambda text: [])
     for name, value in (("graywolf_version", ""), ("meshtastic_web", ("", "")),
                         ("meshtastic_cli", "")):
@@ -592,9 +591,8 @@ def test_a_rehearsal_without_a_lock_is_reported_against_its_own_ref(origin, tmp_
     git("push", "-q", "origin", "HEAD:refs/heads/rehearsal/x", cwd=side)
     monkeypatch.setenv("LHPC_REF", "rehearsal/x")
     monkeypatch.setattr(cli.up.Remote, "latest_pypi", staticmethod(lambda package: ""))
-    monkeypatch.setattr(cli.up, "examine_extra", lambda name, rule, current, remote: Finding(
-        key=f"extra.{name}", track=rule.get("track", ""), status="at-pin"))
-    monkeypatch.setattr(cli.up, "policy_gaps", lambda *a, **k: [])
+    monkeypatch.setattr(cli.up, "load_policy", lambda path: {
+        "source": {}, "extra": {"lhpc-libraries": dict(LIB_RULE)}})
     monkeypatch.setattr(cli.mf, "pinned_sources", lambda text: [])
     for name, value in (("graywolf_version", ""), ("meshtastic_web", ("", "")),
                         ("meshtastic_cli", "")):
@@ -904,7 +902,8 @@ id = "s"
 
   [[stack.component]]
   id = "meshtastic"
-  build_steps = [ {{ argv = [".venv/bin/pip", "install", "meshtastic==2.7.11"] }} ]
+  build_steps = [ {{ argv = [".venv/bin/pip", "install", "meshtastic==2.7.11", "sbapp==1.0", "platformio==6.2.0"] }} ]
+  build_inputs = [ {{ name = "sbapp", value = "1.0" }} ]
 
   [[stack.component]]
   id = "meshtastic-web"
@@ -956,6 +955,7 @@ class _World:
                                  "meshtastic-web": {"kind": "github-release", "repo": "o/web",
                                                     "track": "release"}}}
         self.releases = {"o/graywolf": "v1.0.0", "o/web": "v2.7.2"}
+        self.pypi = {}
         self.files = {"checksums.txt": "".join(f"{'2' * 64} graywolf_1.1.0_{a}.deb\n"
                                                for a in ("arm64", "armhf", "amd64")).encode(),
                       "build.tar": b"the web client"}        # an exception is raised
@@ -1001,7 +1001,8 @@ class _World:
         self.m.setattr(cli.up.Remote, "latest_release",
                        lambda _self, repo: {"tag": self.releases[repo]} if self.releases.get(repo)
                        else {})
-        self.m.setattr(cli.up.Remote, "latest_pypi", staticmethod(lambda package: ""))
+        self.m.setattr(cli.up.Remote, "latest_pypi",
+                       staticmethod(lambda package: self.pypi.get(package, "")))
         self.m.setattr(cli, "tag_problems", lambda *a, **k: [])
         self.m.setattr("urllib.request.urlopen", self.urlopen)
         self.m.setattr(cli.time, "sleep", lambda s: None)
@@ -1180,6 +1181,48 @@ def test_an_input_that_cannot_move_keeps_its_pin_and_the_rest_is_released(world,
     assert ctx.open_titles() == [f"degraded source: {key}"]
     assert why in world.issues[0]["body"] and "the rest is released" in world.issues[0]["body"]
     assert any(f"- `{key}` — " in s for s in ctx.summaries)
+
+
+def _with_an_app(w, pypi):
+    w.policy["source"]["src/good"] = {"track": "tag"}
+    git("tag", "v1.1", w.good.tip, cwd=w.good.path)
+    w.policy["extra"]["sbapp"] = {"kind": "pypi", "package": "sbapp", "track": "release",
+                                  "with": "src/good"}
+    w.pypi["sbapp"] = pypi
+
+
+def test_an_app_moves_with_its_checkout_to_the_same_version(world):
+    _with_an_app(world, "1.1")
+    ctx = world.run()
+    assert ctx.att.moved_keys == ["src/cli", "src/good", "extra.sbapp"]
+    candidate = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST}", cwd=world.origin)
+    assert world.good.tip in candidate
+    assert '"sbapp==1.1"' in candidate and 'name = "sbapp", value = "1.1"' in candidate
+    assert ctx.open_titles() == []
+
+
+def test_an_app_and_a_checkout_of_different_versions_both_stay(world):
+    _with_an_app(world, "1.2")
+    ctx = world.run()
+    assert ctx.att.moved_keys == ["src/cli"]
+    candidate = git("show", f"{ctx.att.candidate_sha}:{cli.MANIFEST}", cwd=world.origin)
+    assert world.good.pin in candidate and '"sbapp==1.0"' in candidate
+    assert ctx.open_titles() == ["degraded source: extra.sbapp", "degraded source: src/good"]
+
+
+def test_a_checkout_kept_for_its_app_must_still_stand(world):
+    _with_an_app(world, "1.2")
+    git("tag", "-d", "v1.0", cwd=world.good.path)
+    stop = world.run()
+    assert isinstance(stop, cli.Stop) and "`src/good`: the CURRENT pin's tag v1.0 is gone" in stop.observed
+
+
+def test_a_moved_build_tool_rebuilds_the_stacks_its_policy_entry_names(world):
+    world.policy["extra"]["platformio"] = {"kind": "pypi", "package": "platformio",
+                                           "track": "release", "rebuilds": ["s"]}
+    world.pypi["platformio"] = "6.3.0"
+    ctx = world.run(mode="dry-run")
+    assert "binaries to rebuild: s" in ctx.summaries
 
 
 def test_a_checksum_that_fails_only_in_the_plan_keeps_that_pin(world):

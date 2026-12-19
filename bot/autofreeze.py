@@ -95,9 +95,7 @@ def stack_inputs(manifest_text: str, stacks, policy: dict) -> dict:
             raise Unholdable(
                 f"{src.path} is an artifact source: LHPC resolves it to the branch tip and "
                 f"never verifies its pin, so a hold on it would not hold")
-        others = sorted(consumers - wanted - {""})
-        out[src.path] = ("holds " + ", ".join(sorted(consumers & wanted))
-                         + (f"; shared with {', '.join(others)}" if others else ""))
+        out[src.path] = _holds(consumers - {""}, wanted)
     for name, rule in (policy.get("extra") or {}).items():
         if rule.get("track", "manual") == "manual" or rule.get("kind") == "owned-by-pin":
             continue
@@ -106,17 +104,25 @@ def stack_inputs(manifest_text: str, stacks, policy: dict) -> dict:
             # the incident claims the whole composition is held.
             raise ValueError(f"extra.{name} is tracked but no stack owns it in _EXTRA_STACK — "
                              f"a hold could not cover it")
-        if _EXTRA_STACK[name] in wanted:
-            out[f"extra.{name}"] = f"holds {_EXTRA_STACK[name]}"
+        if wanted.intersection(_EXTRA_STACK[name]):
+            out[f"extra.{name}"] = _holds(set(_EXTRA_STACK[name]), wanted)
     return out
 
 
-# The non-source inputs, and the stack each belongs to. Small and explicit on purpose: these are
+def _holds(stacks: set, wanted: set) -> str:
+    others = sorted(stacks - wanted)
+    return ("holds " + ", ".join(sorted(stacks & wanted))
+            + (f"; shared with {', '.join(others)}" if others else ""))
+
+
+# The non-source inputs, and the stacks each belongs to. Small and explicit on purpose: these are
 # the only inputs whose stack cannot be read out of the manifest's own component graph.
 # LHPC's libraries belong to the controller itself.
-_EXTRA_STACK = {"graywolf": "graywolf",
-                "meshtastic-web": "meshtastic", "meshtastic-cli": "meshtastic",
-                "lhpc-libraries": LIBRARIES}
+_EXTRA_STACK = {"graywolf": ("graywolf",),
+                "meshtastic-web": ("meshtastic",), "meshtastic-cli": ("meshtastic",),
+                "meshtastic-decoder-crypto": ("meshtastic",), "sbapp": ("reticulum",),
+                "platformio": ("meshtastic", "meshcom"),
+                "lhpc-libraries": (LIBRARIES,)}
 
 
 def decide(attributed, moved_keys, manifest_text: str, policy: dict,

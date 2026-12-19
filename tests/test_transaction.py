@@ -175,12 +175,12 @@ RECORDED = {"daemon": (), "meshcom": (),
 def test_a_moved_component_pin_rebuilds_the_artifact_that_covers_it():
     from bot.cli import binary_rebuilds
     moved = [finding("src/meshcom-qemu-raspi", ["meshcom-qemu"])]
-    assert binary_rebuilds(COVERS, RECORDED, moved) == ["meshcom"]
+    assert binary_rebuilds(COVERS, RECORDED, moved, {}) == ["meshcom"]
 
 
 def test_a_pin_no_artifact_covers_rebuilds_nothing():
     from bot.cli import binary_rebuilds
-    assert binary_rebuilds(COVERS, RECORDED, [finding("src/openhop-core", ["meshcore-node"])]) == []
+    assert binary_rebuilds(COVERS, RECORDED, [finding("src/openhop-core", ["meshcore-node"])], {}) == []
 
 
 def test_moving_the_web_client_rebuilds_the_meshtastic_artifact():
@@ -189,7 +189,7 @@ def test_moving_the_web_client_rebuilds_the_meshtastic_artifact():
     claimed the new one, and the pins-must-match gate would not notice: it compares component
     commits, and none moved."""
     from bot.cli import binary_rebuilds
-    assert binary_rebuilds(COVERS, RECORDED, [finding("extra.meshtastic-web")]) == ["meshtastic"]
+    assert binary_rebuilds(COVERS, RECORDED, [finding("extra.meshtastic-web")], {}) == ["meshtastic"]
 
 
 def test_moving_the_cli_also_rebuilds_the_meshtastic_artifact():
@@ -197,7 +197,7 @@ def test_moving_the_cli_also_rebuilds_the_meshtastic_artifact():
     the artifact ships that marker. Without a republish every binary box reads "not built" and
     the reinstall hands back the same stale marker — a dead end no operator can leave."""
     from bot.cli import binary_rebuilds
-    assert binary_rebuilds(COVERS, RECORDED, [finding("extra.meshtastic-cli")]) == ["meshtastic"]
+    assert binary_rebuilds(COVERS, RECORDED, [finding("extra.meshtastic-cli")], {}) == ["meshtastic"]
 
 
 def test_the_republish_follows_the_stack_that_records_the_input():
@@ -206,7 +206,7 @@ def test_the_republish_follows_the_stack_that_records_the_input():
     from bot.cli import binary_rebuilds
     covers = {"mesh": ("meshtastic",), "meshcom": ("meshcom-qemu",)}
     recorded = {"mesh": ("meshtastic-web", "meshtastic-cli"), "meshcom": ()}
-    assert binary_rebuilds(covers, recorded, [finding("extra.meshtastic-web")]) == ["mesh"]
+    assert binary_rebuilds(covers, recorded, [finding("extra.meshtastic-web")], {}) == ["mesh"]
 
 
 def test_a_web_client_that_is_its_own_component_republishes_nothing():
@@ -214,8 +214,8 @@ def test_a_web_client_that_is_its_own_component_republishes_nothing():
     fetched or built on its own), moving it leaves every published binary valid."""
     from bot.cli import binary_rebuilds
     recorded = {**RECORDED, "meshtastic": ("meshtastic-cli", "meshtastic-decoder-crypto")}
-    assert binary_rebuilds(COVERS, recorded, [finding("extra.meshtastic-web")]) == []
-    assert binary_rebuilds(COVERS, recorded, [finding("extra.meshtastic-cli")]) == ["meshtastic"]
+    assert binary_rebuilds(COVERS, recorded, [finding("extra.meshtastic-web")], {}) == []
+    assert binary_rebuilds(COVERS, recorded, [finding("extra.meshtastic-cli")], {}) == ["meshtastic"]
 
 
 MANIFEST_BIN = """
@@ -391,7 +391,7 @@ def test_several_moves_are_folded_into_one_rebuild_set():
     from bot.cli import binary_rebuilds
     moved = [finding("extra.meshtastic-web"), finding("src/meshtastic-firmware", ["meshtastic"]),
              finding("src/MeshCom-Firmware", ["meshcom-firmware"])]
-    assert binary_rebuilds(COVERS, RECORDED, moved) == ["meshcom", "meshtastic"]
+    assert binary_rebuilds(COVERS, RECORDED, moved, {}) == ["meshcom", "meshtastic"]
 
 
 # ------------------------------------------------- what a build's own fragment must prove
