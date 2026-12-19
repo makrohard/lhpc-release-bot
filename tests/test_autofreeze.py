@@ -495,7 +495,9 @@ class _NightGh(_IssueStore):
 
     def file_at(self, repo, path, sha):
         return (json.dumps({"required_cases": LANE_CASES}) if path.endswith(".json") else
-                self.manifest if path.endswith(".toml") and sha in ("b" * 40, "c" * 40) else "")
+                # the candidate's manifest has another path for kiss: a hold is read from the base's
+                {"b" * 40: self.manifest, "c" * 40: self.manifest.replace(
+                    "src/loraham-kiss-tnc", "src/kiss")}.get(sha, ""))
 
     def dispatch(self, repo, workflow, ref, inputs=None):
         if workflow == "release.yml":
@@ -520,6 +522,7 @@ class _NightGh(_IssueStore):
         return []
 
     def artifact_member(self, repo, run_id, name, member, attempt=1):
+        assert (int(run_id), attempt) == (6, 1), "the report of another run or attempt"
         raw = next(raw for part, raw in self.junits.items() if part in member)
         if isinstance(raw, Exception):
             raise raw
@@ -590,6 +593,9 @@ def night(tmp_path, monkeypatch):
                                  moved_keys=list(moved), branch="pins/1", version="0.3.7",
                                  round=round, retry_of=str(int(run_id) - 1) if round else "",
                                  runs={"ci": ctx.record_run("o/r", 5)}))
+        if not red:
+            assert cli.stage_prove(ctx) == 0
+            return ctx, _held(gh)
         with pytest.raises(cli.Stop, match="not proven") as stop:
             cli.stage_prove(ctx)
         if reported:
@@ -759,7 +765,14 @@ def test_libraries_that_break_every_stack_are_held_in_the_second_round(night):
     assert held == {"src/loraham-kiss-tnc", "src/MeshCom-Firmware"}
     ctx, held = night(["src/chat", LIBRARIES], red=LANE, lane=every, round=1, run_id="101")
     assert held == {"src/loraham-kiss-tnc", "src/MeshCom-Firmware", LIBRARIES}
-    assert [d["round"] for d in ctx.gh.dispatched] == ["1", "2"]
+    ctx, after = night(["src/chat"], red={}, round=2, run_id="102")
+    assert after == held and [d["round"] for d in ctx.gh.dispatched] == ["1", "2"]
+
+
+def test_the_evidence_names_no_run_that_is_not_the_candidates(night):
+    ctx, _ = night(["src/loraham-kiss-tnc"], red={**LANE, "guards": "failure"},
+                   lane=_junit(test_release_kiss=_marked("kiss")), runs={5: {"run_attempt": 2}})
+    assert _attempt(ctx.gh)[1].evidence == f"red testlab run 6 attempt 1 on {'c' * 9}"
 
 
 def _push_lost(m, ctx, end=_Lost):
@@ -836,7 +849,7 @@ def test_a_recovery_cut_off_before_it_settles_is_completed_by_the_next_run(night
 def test_a_refused_push_says_in_the_incident_what_happens_next(night):
     ctx, _ = night(["src/loraham-kiss-tnc"], lost=_push_refused, **KISS_RED)
     [incident] = ctx.gh.open_issues("", af.LABEL)
-    assert incident["body"].endswith("the next full run writes it and sends the retry.")
+    assert incident["body"].endswith("the next full run tries again to write it and send the retry.")
 
 
 def test_a_record_from_before_the_lists_is_settled_the_same_way(night, tmp_path):
@@ -900,6 +913,7 @@ def test_a_released_retry_that_owes_its_image_is_the_only_thing_left_to_finish(n
     """The parent is settled, so the next run finds the retry's own record alone and sends its
     `finish`."""
     ctx, _ = night(["src/loraham-kiss-tnc"], **KISS_RED)
+    assert ctx.open_attempts() == []        # a retry that stopped before its own record blocks nothing
     _released_child(ctx.gh, run_id="777", state="integrated", image_tag="")
     plan = _PlanCtx(None)
     plan.open_attempts, plan.save_attempt = ctx.open_attempts, ctx.save_attempt
@@ -974,14 +988,16 @@ def test_an_input_that_was_not_tried_keeps_its_line_and_the_stacks_issue(night, 
 
 def test_every_incident_is_told_of_the_retry_although_one_refuses_the_comment(tmp_path):
     store = _NightGh()
-    real = store.comment
+    real, asked = store.comment, []
 
     def comment(repo, number, body):
+        asked.append(number)
         if number == 41:
             raise GitHubError("403: locked")
         return real(repo, number, body)
     store.comment = comment
     _release(store, tmp_path, [], tells=[41, 42, 43])
+    assert asked == [41, 42, 43]
     assert {n: [b.startswith("Retry 777: released") for b in said]
             for n, said in store.by_issue.items()} == {42: [True], 43: [True]}
 

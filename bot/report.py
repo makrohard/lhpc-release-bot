@@ -149,7 +149,7 @@ def incident(att, stack: str, keys: dict, run_url: str, until: str) -> str:
         "",
         f"**The hold expires on {until}** (`held_until`). From then on the held inputs move again "
         f"and the next run proves them: a green release that tried them deletes the hold and "
-        f"closes this issue; a red that points to the stack again renews it for another week, and any "
-        f"other red leaves it expired. To lift it sooner, delete its `freeze` and `held_until` "
-        f"lines from `policy.toml`.",
+        f"closes this issue; a red after which the bot holds the stack again renews it to the next "
+        f"Monday, and any other red leaves it expired. To lift it sooner, delete its `freeze` and "
+        f"`held_until` lines from `policy.toml`.",
     ])

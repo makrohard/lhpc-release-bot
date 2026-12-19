@@ -5,14 +5,13 @@ Milestones only.
 ## Unreleased
 
 - A red CI job, lane case or Pi build holds the stack it names although other jobs are red too;
-  when no named stack moved, LHPC's moved libraries are held.
+  when no named stack moved but a test was measured red, LHPC's moved libraries are held.
 - The retry after a hold is an ordinary full run and may hold another stack, up to three retries in
   a row. It no longer blocks later releases. The release token must be valid for 27 hours (was 22).
 - Each held stack has its own issue, which takes over from the failure report. A hold ends on the
   next Monday, and a green release lifts it also when the input is back at its pin without a move.
-- An input that cannot move (no usable tag or release, unreadable checksums, a constraints conflict,
-  a library lock that does not compile or adds a library) keeps its pin with an issue, and the rest
-  is released. A pin that left its branch still stops the run. A person's freeze has an issue too.
+- An input that cannot move (no usable tag, a constraints conflict, a lock that does not compile)
+  keeps its pin with an issue, and the rest is released. A person's freeze has an issue too.
 - The token variables are set only on the steps that run the bot, no longer workflow-wide.
 - pip and git on third-party code run in a new job `pins` with only a read-only `GITHUB_TOKEN`,
   never the release token; the plan checks its lock. An added or dropped library is a hand item.

@@ -1070,6 +1070,7 @@ def _candidate(world, ctx) -> tuple:
 
 @pytest.fixture
 def world(tmp_path, origin, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "C")               # git's own messages are compared
     return _World(tmp_path, origin, monkeypatch)
 
 
@@ -1187,6 +1188,7 @@ def test_a_checksum_that_fails_only_in_the_plan_keeps_that_pin(world):
     ctx = world.run(between=gone)
     assert ctx.att.moved_keys == ["src/cli", "src/good"]
     assert ctx.open_titles() == ["degraded source: extra.graywolf"]
+    assert 'build_marker = "graywolf-1.0.0"' in _candidate(world, ctx)[0]
 
 
 @pytest.mark.parametrize("answer, tries", [
@@ -1214,10 +1216,12 @@ def test_every_usable_input_moves_with_its_own_downloads(world):
     world.releases.update({"o/graywolf": "v1.1.0", "o/web": "v2.8.0"})
     good = world.files["checksums.txt"]
     world.files["checksums.txt"] = [_http(503), good, good]
-    ctx = world.run()
+    first = []                                               # what the `pins` job fetched
+    ctx = world.run(between=lambda: first.extend(world.fetched))
     assert sorted(ctx.att.moved_keys) == ["extra.graywolf", "extra.lhpc-libraries",
                                           "extra.meshtastic-web", "src/cli", "src/good"]
-    assert world.fetched.count("checksums.txt") == 3 and world.fetched.count("build.tar") == 2
+    assert sorted(first) == ["build.tar", "checksums.txt", "checksums.txt"]
+    assert sorted(world.fetched[len(first):]) == ["build.tar", "checksums.txt"]
     assert len({id(c) for c in world.clocks}) == 2          # the refresh's, and one for all checks
     candidate, pins = _candidate(world, ctx)
     assert pins == {"src/cli": world.cli.tip, "src/good": world.good.tip}

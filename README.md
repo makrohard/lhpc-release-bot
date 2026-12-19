@@ -213,15 +213,15 @@ commit, not the pin, so it names no stack.
 
 Nothing is held for a cancelled or timed-out run, a run of another commit or attempt, a lane case
 that failed on a typed external transfer (`EXTERNAL-UNAVAILABLE`), a report that cannot be read, or
-`pin-validation` (mostly LHPC's own check). Nor when nothing that is named has moved. The run then
-ends in an ordinary failure report. Any other failed download (in the Pi's build, CI or the `testlab`
-job) counts as an ordinary red.
+`pin-validation` (mostly LHPC's own check). Nor when nothing that is named has moved, except for the
+libraries as above. The run then ends in an ordinary failure report. Any other failed download (in
+the Pi's build, CI or the `testlab` job) counts as an ordinary red.
 
 One fault can turn the cases of several stacks red, so the bot may hold an innocent stack. Nothing
 untested is released by that: the stack stays at its last proven pins until the hold ends.
 
 When `policy.toml` was edited at the same moment, it never overwrites that edit: the run stops, and
-the recovery of the next full run writes the hold and sends the retry.
+the recovery of the next full run tries again to write the hold and send the retry.
 
 What it does, in order: recover the attempt and confirm the binary index is back, open or update
 one incident per stack, labelled `auto-freeze`, write the holds into `policy.toml` on `main`, close
@@ -239,7 +239,8 @@ Every hold the bot writes carries `held_until`, the next Monday. It holds until 
 from then on the input moves again and the next run proves it. A green release that tried it, because it
 moved or because upstream is at the pin again, deletes the `freeze` and `held_until` lines, and closes
 the incident once no line names it (`finalize`). An input that could not move was not tried, so its line
-and the incident stay. A red that names the stack again renews the hold; any other red leaves it expired.
+and the incident stay. A red after which the bot holds the stack again renews the hold to the next
+Monday; any other red leaves it expired.
 On a Monday when nothing at all has an update, nothing is tried: an expired hold and its incident then
 stay until a later release has tried the input. To lift a hold sooner, delete both lines, as with any
 other hold.

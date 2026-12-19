@@ -1588,7 +1588,7 @@ def stage_prove(ctx: Ctx) -> int:
             att.evidence = "red " + ", ".join(
                 f"{name} run {att.runs[name]['id']} attempt {att.runs[name].get('attempt', 1)}"
                 for name, run in runs.items() if run.get("conclusion") == "failure"
-                ) + f" on {att.candidate_sha[:9]}"
+                and not _foreign(att, name, att.runs[name], run)) + f" on {att.candidate_sha[:9]}"
             ctx.save_attempt(number, att)
         raise Stop("prove", "the candidate is not proven:\n\n"
                    + "\n".join(f"- {p}" for p in problems),
@@ -2790,12 +2790,12 @@ def _auto_freeze(ctx: Ctx, number: int, att: Attempt) -> str:
             print(f"the hold on {', '.join(att.frozen)} is already in policy.toml; resuming")
     except (RuntimeError, ValueError) as exc:
         tell(f"**The hold was NOT written**: {exc}. Nothing was retried yet: the next full run "
-             "writes it and sends the retry.")
+             "tries again to write it and send the retry.")
         raise Stop("recover", f"the automatic hold could not be written: {exc}",
                    "Nothing was released. The attempt stays open: the recovery of the next full "
-                   "run writes the hold and sends the retry.") from None
+                   "run tries again to write the hold and send the retry.") from None
 
-    tell("The hold is written. Its retry is linked below; if none is, the next full run sends it.")
+    tell("The hold is written. Its retry follows; if it cannot be sent, the next full run sends it.")
     ctx.summary(f"\nHeld {', '.join(att.regression)} ({links}).")
     # From here on the incidents carry this failure; its own report has nothing left to say.
     for report in _reports(ctx, _report_marker(att.run_id)):
