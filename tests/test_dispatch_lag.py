@@ -166,8 +166,8 @@ def test_the_image_tag_names_the_images_a_gate_withheld_and_only_then(monkeypatc
 PI_PAIR_0_14_0 = (
     "lhpc-pi-headless-0.14.0.img.xz", "lhpc-pi-desktop-0.14.0.img.xz",
     "lhpc-pi-headless-0.14.0.img.xz.sha256", "lhpc-pi-desktop-0.14.0.img.xz.sha256",
-    "provenance-lite.json", "provenance-desktop.json", "components-lite.txt",
-    "components-desktop.txt", "packages-lite.txt", "packages-desktop.txt",
+    "provenance-lite.json", "provenance-desktop.json", "components-pi-headless.txt",
+    "components-pi-desktop.txt", "packages-lite.txt", "packages-desktop.txt",
     "slim-report-desktop.txt", "SHA256SUMS", "signature.txt", "AUTO-RELEASE")
 ALL_THREE_0_14_0 = (
     *PI_PAIR_0_14_0, "lhpc-pc-headless-0.14.0.img.xz", "lhpc-pc-headless-0.14.0.img.xz.sha256",

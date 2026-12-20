@@ -2248,7 +2248,7 @@ def stage_image(ctx: Ctx) -> int:
 
 
 # The image variants the images builder makes for a bot release, each with the name its image
-# file carries (images `config/<variant>.env` IMAGE_NAME).
+# file and its component report carry (images `config/<variant>.env` IMAGE_NAME).
 IMAGE_STEMS = {"lite": "pi-headless", "desktop": "pi-desktop", "pc-headless": "pc-headless"}
 IMAGE_VARIANTS = tuple(IMAGE_STEMS)
 
@@ -2263,7 +2263,7 @@ def image_evidence(variants, version: str) -> tuple:
     return (*(image_file(v, version) for v in variants),
             *(image_file(v, version) + ".sha256" for v in variants),
             *(f"provenance-{v}.json" for v in variants),
-            *(f"components-{v}.txt" for v in variants),
+            *(f"components-{IMAGE_STEMS[v]}.txt" for v in variants),
             *(f"packages-{v}.txt" for v in variants),
             *(["slim-report-desktop.txt"] if "desktop" in variants else []),
             "SHA256SUMS", "signature.txt", "AUTO-RELEASE")

@@ -21,7 +21,7 @@ EVIDENCE_0_3_7 = (
     "lhpc-pi-headless-0.3.7.img.xz.sha256", "lhpc-pi-desktop-0.3.7.img.xz.sha256",
     "lhpc-pc-headless-0.3.7.img.xz.sha256",
     "provenance-lite.json", "provenance-desktop.json", "provenance-pc-headless.json",
-    "components-lite.txt", "components-desktop.txt", "components-pc-headless.txt",
+    "components-pi-headless.txt", "components-pi-desktop.txt", "components-pc-headless.txt",
     "packages-lite.txt", "packages-desktop.txt", "packages-pc-headless.txt",
     "slim-report-desktop.txt", "SHA256SUMS", "signature.txt", "AUTO-RELEASE")
 

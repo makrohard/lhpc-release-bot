@@ -24,7 +24,8 @@ Milestones only.
   mode, one `degraded release: version` issue, no longer a failed run.
 - src/reticulum, src/lxmf and src/nomadnet follow their release tags (were the branch tips).
 - The image stage expects `lhpc-<pi-headless|pi-desktop|pc-headless>-<version>.img.xz`, the
-  renamed images, and no asset outside the expected inventory (old names, another version).
+  renamed images, the component reports `components-<pi-headless|pi-desktop|pc-headless>.txt`, and
+  no asset outside the expected inventory (old names, another version).
 - Meshtastic's firmware pin is reported, never moved: it follows a develop pre-release that is
   proved on hardware with each release.
 - The image stage also waits for the PC image (`pc-headless`) and its evidence on the images
