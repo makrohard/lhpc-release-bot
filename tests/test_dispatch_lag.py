@@ -161,8 +161,9 @@ def test_the_image_tag_names_the_images_a_gate_withheld_and_only_then(monkeypatc
     assert ("withhold:" in message) == bool(withheld)
 
 
-# What the image publisher writes for release 0.14.0, transcribed (image names as the maintainer
-# gave them), not built by the code under test.
+# What the image publisher writes today for a release, transcribed (image names as the maintainer
+# gave them), not built by the code under test. 0.14.0 is only an example version, not that
+# release's real asset list.
 PI_PAIR_0_14_0 = (
     "lhpc-pi-headless-0.14.0.img.xz", "lhpc-pi-desktop-0.14.0.img.xz",
     "lhpc-pi-headless-0.14.0.img.xz.sha256", "lhpc-pi-desktop-0.14.0.img.xz.sha256",

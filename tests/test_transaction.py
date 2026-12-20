@@ -13,9 +13,9 @@ from bot.cli import IMAGE_VARIANTS, image_evidence, image_problems, reconcile
 
 CAND = "c" * 40
 
-# Every asset the image publisher's `assemble` step writes for a bot-made release 0.3.7 of all
-# three variants, transcribed from it (image names as the maintainer gave them), not built by the
-# code under test.
+# Every asset the image publisher's `assemble` step writes today for a bot-made release of all three
+# variants, transcribed from it (image names as the maintainer gave them), not built by the code
+# under test. 0.3.7 is only an example version, not that release's real asset list.
 EVIDENCE_0_3_7 = (
     "lhpc-pi-headless-0.3.7.img.xz", "lhpc-pi-desktop-0.3.7.img.xz", "lhpc-pc-headless-0.3.7.img.xz",
     "lhpc-pi-headless-0.3.7.img.xz.sha256", "lhpc-pi-desktop-0.3.7.img.xz.sha256",
