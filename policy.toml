@@ -47,8 +47,8 @@ track = "tip"
 track = "tip"
 
 [source."src/MeshCom-Firmware"]
-track = "manual"
-why = "held at the 0.16.13 pin by his word 12-14 (B1) after bot run 49403256703 failed on the new openhop-core route fields; back to tip next week after the field check"
+track = "tip"
+why = "upstream develops on `dev`; its tags lag the branch by design"
 
 [source."src/openhop-core"]
 track = "tip"
