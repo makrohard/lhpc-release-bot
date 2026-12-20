@@ -35,8 +35,6 @@ track = "tip"
 
 [source."src/loraham-kiss-tnc"]
 track = "tip"
-freeze = "Automatic hold after red testlab run 50551425243 attempt 1 on 07b17d951; see https://github.com/makrohard/lhpc-release-bot/issues/117 \u2014 holds kiss"
-held_until = "2026-12-21"
 
 [source."src/loraham-meshtastic-bridge"]
 track = "manual"
@@ -54,25 +52,17 @@ why = "held at the 0.16.13 pin by his word 12-14 (B1) after bot run 49403256703 
 
 [source."src/openhop-core"]
 track = "tip"
-freeze = "Automatic hold after red testlab run 50543665263 attempt 1 on 52bac6ec4; see https://github.com/makrohard/lhpc-release-bot/issues/114 \u2014 holds meshcore"
-held_until = "2026-12-21"
 why = "openHop's `dev` is the active line; `main` carries the PyPI releases and is not equivalent"
 
 [source."src/openhop-repeater"]
 track = "tip"
-freeze = "Automatic hold after red testlab run 50543665263 attempt 1 on 52bac6ec4; see https://github.com/makrohard/lhpc-release-bot/issues/114 \u2014 holds meshcore"
-held_until = "2026-12-21"
 
 [source."src/meshcore-webui"]
 track = "tip"
-freeze = "Automatic hold after red testlab run 50543665263 attempt 1 on 52bac6ec4; see https://github.com/makrohard/lhpc-release-bot/issues/114 \u2014 holds meshcore"
-held_until = "2026-12-21"
 why = "no tags upstream"
 
 [source."src/meshcore-cli"]
 track = "tag"
-freeze = "Automatic hold after red testlab run 50543665263 attempt 1 on 52bac6ec4; see https://github.com/makrohard/lhpc-release-bot/issues/114 \u2014 holds meshcore"
-held_until = "2026-12-21"
 
 [source."src/loraham-rns-interface"]
 track = "tag"
@@ -138,5 +128,4 @@ why = "the Espressif QEMU tag lives in that pinned repository's own scripts, so 
 [extra.lhpc-libraries]
 kind = "lhpc-lock"
 track = "release"
-freeze = "waits for the end of the hold-and-retry rehearsal on cons/bot-rehearsal-r2; delete this line then"
 why = "LHPC's requirements.txt: each library moves to its newest version inside pyproject's range and its locked major; a newer major is only reported (a hand item)"
