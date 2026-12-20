@@ -35,6 +35,8 @@ track = "tip"
 
 [source."src/loraham-kiss-tnc"]
 track = "tip"
+freeze = "Automatic hold after red testlab run 50551425243 attempt 1 on 07b17d951; see https://github.com/makrohard/lhpc-release-bot/issues/117 \u2014 holds kiss"
+held_until = "2026-12-21"
 
 [source."src/loraham-meshtastic-bridge"]
 track = "manual"
