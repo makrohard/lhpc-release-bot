@@ -33,7 +33,6 @@ why = "built into the daemon's Meshstick library from exactly the commit in the 
 
 [source."src/LoRaHAM_Voice"]
 track = "tip"
-freeze = "held at the manifest pin 6a5670bb for the 0.16.15 cut (handler 12-20): main's 14 newer commits (reviewed) go into LHPC with 0.17.0, where the hardware kit tests them; lift on the handler's word"
 
 [source."src/loraham-kiss-tnc"]
 track = "tip"
