@@ -7,6 +7,7 @@ attempt's base. The upstream scan, LHPC's pin contract and its Python checks are
 whether a candidate exists, not how its commits are shaped. Real git, a real bare origin."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import http.client
 import io
@@ -804,9 +805,9 @@ def test_watch_only_meets_a_refused_pins_lock_before_its_return(tmp_path, monkey
 
 # ---- `stage_pins` itself --------------------------------------------------------------------
 
-def _pins_job(tmp_path, monkeypatch, *, mode="full", rule=LIB_RULE, check=None):
+def _pins_job(tmp_path, monkeypatch, *, mode="full", rule=LIB_RULE, check=None, constraints=None):
     """`stage_pins` with the plan harness: the refresh writes REFRESHED, both checks are fakes
-    (`check` raises), and every GitHub write of the ctx is recorded."""
+    (`check` raises; `constraints` replaces that one), and every GitHub write of the ctx is recorded."""
     from bot import pins_check as pc
     lhpc, ctx, _good = _pins_plan(tmp_path, monkeypatch, rule=rule, mode=mode)
     calls = []
@@ -826,7 +827,7 @@ def _pins_job(tmp_path, monkeypatch, *, mode="full", rule=LIB_RULE, check=None):
         return fake
     monkeypatch.setattr(pc, "refresh_lock", refresh)
     monkeypatch.setattr(pc, "check_lock", checked("check_lock"))
-    monkeypatch.setattr(pc, "check_constraints", checked("check_constraints"))
+    monkeypatch.setattr(pc, "check_constraints", constraints or checked("check_constraints"))
     monkeypatch.setattr(cli, "_meshtastic_web_sha", lambda v: "0" * 64)
     work = tmp_path / "pins-work"
     work.mkdir()
@@ -855,6 +856,26 @@ def test_a_failed_check_is_the_pins_jobs_output_not_its_failure(tmp_path, monkey
                                    check=pc.CheckFailed("needs x>=2", "hold it", "ERR"))
     assert out["checked"] is True
     assert out["stop"] == {"observed": "needs x>=2", "next_action": "hold it", "detail": "ERR"}
+
+
+def test_a_page_compared_alone_is_not_compared_again_with_all_moves(tmp_path, monkeypatch):
+    """The real constraints check in both passes; upstream serves the old pin only once."""
+    from bot import pins_check as pc
+    from tests.test_pins_check import _Box, _checkout
+    box, old, fetches = _Box(tmp_path, _checkout(tmp_path)), "a" * 40, []
+
+    def runner(argv, cwd=None, timeout=None):
+        if "fetch" in argv and argv[-1] == old:
+            fetches.append(argv)
+            return subprocess.CompletedProcess(argv, 0 if len(fetches) == 1 else 128, "", "gone")
+        if "venv" in argv or "--dry-run" in argv:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return box(argv, cwd=cwd)
+    monkeypatch.setitem(pc.PREBUILT_PAGE, "src/cli", pc.PREBUILT_PAGE["src/meshchat"])
+    out, _calls, _lhpc = _pins_job(tmp_path, monkeypatch, constraints=functools.partial(
+        pc.check_constraints, runner=runner))
+    assert out["stop"] is None and out["kept"] == {} and len(fetches) == 1
+    assert "`src/cli`" in out["summary"][1] and "fits cli-constraints.txt" in out["summary"][1]
 
 
 def test_watch_only_pins_runs_no_check(tmp_path, monkeypatch):

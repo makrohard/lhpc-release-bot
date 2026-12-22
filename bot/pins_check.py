@@ -33,9 +33,12 @@ from . import upstream as up
 
 PYTHON = "python3.13"            # the interpreter the image runs (trixie's)
 CONSTRAINTS = re.compile(r"^\{asset\}/(?P<file>[A-Za-z0-9._-]+-constraints\.txt)$")
-# Checkouts whose web page LHPC ships built (lhpc/data/*-dist): the paths that page is built from.
+# Checkouts whose web page LHPC ships built (lhpc/data/*-dist): the git pathspecs that page is built
+# from. MeshChat's tailwind.config.js also reads the class names in these files anywhere under src/.
 PREBUILT_PAGE = {"src/meshchat": ("src/frontend", "package.json", "package-lock.json",
-                                  "vite.config.js", "tailwind.config.js", "postcss.config.js")}
+                                  "vite.config.js", "tailwind.config.js", "postcss.config.js",
+                                  *(f":(glob)src/**/*.{ext}" for ext in
+                                    ("vue", "js", "ts", "jsx", "tsx", "html")))}
 RUNTIME_SRC = re.compile(r"^\{runtime\}/(?P<path>src/[A-Za-z0-9._-]+)$")
 NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 NAMED_URL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*@")   # PEP 508 `name @ url`
@@ -637,9 +640,10 @@ def check_page(f, co: Path, runner, clock) -> None:
 
 
 def check_constraints(lhpc: Path, manifest_text: str, moved, runner=run, python=PYTHON,
-                      clock=None) -> str:
+                      clock=None, pages=True) -> str:
     """The constraints check. `moved` = the findings that move (key = source path, candidate,
-    remote). Returns the summary; raises CheckFailed on a conflict or a failure to judge."""
+    remote); `pages=False`: their prebuilt pages were compared already. Returns the summary; raises
+    CheckFailed on a conflict or a failure to judge."""
     by_path = {f.key: f for f in moved}
     todo = [g for g in governed(manifest_text) if g.checkout in by_path]
     if not todo:
@@ -663,7 +667,8 @@ def check_constraints(lhpc: Path, manifest_text: str, moved, runner=run, python=
                                  "check it against its constraints",
                                  "Re-run; if it persists, hold the pin.",
                                  fenced(r.stderr, CONFLICT_MAX))
-            check_page(f, co, runner, clock)
+            if pages:
+                check_page(f, co, runner, clock)
             reqs = declared(co / g.subdir if g.subdir else co, g.names,
                             f"`{g.checkout}` {f.candidate[:9]}")
             venv = tmp / "venv"

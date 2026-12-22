@@ -587,7 +587,8 @@ def stage_pins(ctx: Ctx) -> int:
                         return 0
                     out["summary"] = [
                         pins.check_lock(lhpc, clock=clock, ref=base_ref()),
-                        pins.check_constraints(lhpc, manifest_p.read_text(), moved, clock=clock)]
+                        pins.check_constraints(lhpc, manifest_p.read_text(), moved, clock=clock,
+                                               pages=False)]      # each compared alone above
             except pins.CheckFailed as exc:
                 out["stop"] = {"observed": exc.observed, "next_action": exc.next_action,
                                "detail": exc.detail}

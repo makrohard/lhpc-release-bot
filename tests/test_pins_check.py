@@ -510,7 +510,7 @@ def _page_move(tmp_path, monkeypatch, path, texts=("old", "new")):
     """An upstream whose two commits hold `path` with `texts` (None: without it), as a move of a checkout
     with a prebuilt page: the move and a runner with real git, the rest as in the other tests."""
     up = tmp_path / "upstream"
-    (up / "src" / "frontend").mkdir(parents=True)
+    up.mkdir()
     _git("init", "-q", cwd=up)
     (up / "requirements.txt").write_text("fixture-core>=1.0\n")
     shas = []
@@ -518,6 +518,7 @@ def _page_move(tmp_path, monkeypatch, path, texts=("old", "new")):
         if text is None:
             (up / path).unlink(missing_ok=True)
         else:
+            (up / path).parent.mkdir(parents=True, exist_ok=True)
             (up / path).write_text(text)
         _git("add", "-A", cwd=up)
         _git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "c", cwd=up)
@@ -534,7 +535,8 @@ def _page_move(tmp_path, monkeypatch, path, texts=("old", "new")):
 @pytest.mark.parametrize("path,texts,refused", [
     ("package-lock.json", ("old", "new"), True), ("src/frontend/App.vue", ("old", "new"), True),
     ("src/frontend/New.vue", (None, "new"), True), ("src/frontend/Old.vue", ("old", None), True),
-    ("app.py", ("old", "new"), False)])
+    ("src/shared/Card.vue", (None, "new"), True), ("src/tools/page.html", ("old", "new"), True),
+    ("app.py", ("old", "new"), False), ("src/backend/app.py", ("old", "new"), False)])
 def test_a_move_that_changes_a_prebuilt_pages_sources_keeps_its_pin(tmp_path, monkeypatch, path, texts, refused):
     f, runner = _page_move(tmp_path, monkeypatch, path, texts)
     if refused:
