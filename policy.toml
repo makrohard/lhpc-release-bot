@@ -88,8 +88,8 @@ why = "newest release (the maintainer's lane decision, 2026-12-06)"
 track = "tag"
 
 [source."src/meshchat"]
-track = "release"
-why = "the manifest pins a release version (v2.4.0 = the newest GitHub release, not the branch tip): upstream tags every release and master carries unreleased fixes in between, so the pin follows releases"
+track = "tip"
+why = "the maintainer's lane decision, 2026-12-22: fixes reach `master` before a release; a commit that changes the web page's sources keeps its pin until LHPC ships the page built from it"
 
 # Pinned inputs that are not git sources. Each one is named here so a summary can state its
 # status instead of implying the git list is the whole inventory.

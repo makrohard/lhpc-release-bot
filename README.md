@@ -42,8 +42,9 @@ must be a descendant of the current pin and an ancestor of the tip.
 
 An input that cannot move keeps its pin, and the rest is released: no usable tag or release, a
 candidate off the branch or behind the pin, a release whose checksums cannot be read, an update
-that does not fit its LHPC constraints file, a library lock that does not compile or breaks one
-of the `pins-lock` rules below. Its `degraded source: <key>` issue says why, and the next run
+that does not fit its LHPC constraints file or changes the sources of a web page LHPC ships
+prebuilt (MeshChat's), a library lock that does not compile or breaks one of the `pins-lock` rules
+below. Its `degraded source: <key>` issue says why, and the next run
 tries again. What still stops the run: a pin that LHPC's own `pin-validation` would refuse (it is
 no longer on its branch, or it would stay although the tag recorded for it is gone or names
 another commit; a held or `manual` input is not checked for this), an upstream that refuses the

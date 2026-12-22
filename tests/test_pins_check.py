@@ -506,6 +506,35 @@ def test_the_resolve_argv_and_what_is_not_resolved(tmp_path):
     assert next(c for c in box.calls if "venv" in c)[:3] == [pc.PYTHON, "-m", "venv"]
 
 
+@pytest.mark.parametrize("path,refused", [("package-lock.json", True), ("src/frontend/App.vue", True),
+                                          ("app.py", False)])
+def test_a_move_that_changes_a_prebuilt_pages_sources_keeps_its_pin(tmp_path, monkeypatch, path, refused):
+    up = tmp_path / "upstream"
+    (up / "src" / "frontend").mkdir(parents=True)
+    _git("init", "-q", cwd=up)
+    (up / "requirements.txt").write_text("fixture-core>=1.0\n")
+    shas = []
+    for text in ("old", "new"):
+        (up / path).write_text(text)
+        _git("add", "-A", cwd=up)
+        _git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", text, cwd=up)
+        shas.append(pc.run(["git", "-C", str(up), "rev-parse", "HEAD"]).stdout.strip())
+    box = _Box(tmp_path, up)
+    _wheel(box.wheels, "fixture-core", "1.9")
+    monkeypatch.setitem(pc.PREBUILT_PAGE, "src/cli", pc.PREBUILT_PAGE["src/meshchat"])
+
+    def runner(argv, **kw):                       # git for real, the rest as in the other tests
+        return pc.run(argv, **kw) if argv[0] == "git" else box(argv, **kw)
+    move = [SimpleNamespace(key="src/cli", current=shas[0], candidate=shas[1], remote=str(up))]
+    if refused:
+        with pytest.raises(pc.InputFailed, match="web page LHPC ships prebuilt") as exc:
+            pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, move, runner=runner)
+        assert path in exc.value.detail
+    else:
+        line = pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, move, runner=runner)
+        assert f"`src/cli` {shas[1][:9]}: fits cli-constraints.txt" in line
+
+
 def test_nothing_moved_under_a_constraints_file_runs_nothing(tmp_path):
     box = _Box(tmp_path, _checkout(tmp_path))
     line = pc.check_constraints(_lhpc(tmp_path, "2.0"), MANIFEST, _moved("src/plain"), runner=box)

@@ -12,7 +12,8 @@ floor above what that file pins: pip's ResolutionImpossible there is unattributa
 checkout such a step installs is resolved against its constraints file HERE, with pip's own
 resolver, and the plan reports a conflict as a `prepare` stop: it names the requirement and the
 pin when the conflicting pair can be proven, otherwise it carries pip's diagnostics. The bot never
-edits a constraints file: raising a floor is a reviewed commit on LHPC's `dev`.
+edits a constraints file: raising a floor is a reviewed commit on LHPC's `dev`. The same goes for a
+web page LHPC ships prebuilt (`PREBUILT_PAGE`): a move that changes its sources is refused here.
 """
 from __future__ import annotations
 
@@ -32,6 +33,9 @@ from . import upstream as up
 
 PYTHON = "python3.13"            # the interpreter the image runs (trixie's)
 CONSTRAINTS = re.compile(r"^\{asset\}/(?P<file>[A-Za-z0-9._-]+-constraints\.txt)$")
+# Checkouts whose web page LHPC ships built (lhpc/data/*-dist): the paths that page is built from.
+PREBUILT_PAGE = {"src/meshchat": ("src/frontend", "package.json", "package-lock.json",
+                                  "vite.config.js", "tailwind.config.js", "postcss.config.js")}
 RUNTIME_SRC = re.compile(r"^\{runtime\}/(?P<path>src/[A-Za-z0-9._-]+)$")
 NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 NAMED_URL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*@")   # PEP 508 `name @ url`
@@ -611,6 +615,27 @@ def resolve(python: str, reqs: list, constraints: Path, tmp: Path, extra=(), run
     return r.returncode, r.stderr if quiet else (r.stdout or "") + (r.stderr or "")
 
 
+def check_page(f, co: Path, runner, clock) -> None:
+    """A page LHPC ships prebuilt still fits the candidate (checked out in `co`): nothing it is
+    built from differs between the pin and the candidate."""
+    if f.key not in PREBUILT_PAGE:
+        return
+    r = clock.call(runner, ["git", "-C", str(co), "fetch", "-q", "--depth", "1", f.remote,
+                            f.current])
+    if r.returncode == 0:
+        r = clock.call(runner, ["git", "-C", str(co), "diff", "--name-only", f.current,
+                                f.candidate, "--", *PREBUILT_PAGE[f.key]])
+    if r.returncode != 0:
+        raise CheckFailed(f"`{f.key}` {f.current[:9]} could not be compared with "
+                          f"{f.candidate[:9]}", "Re-run; if it persists, hold the pin.",
+                          fenced(r.stderr, CONFLICT_MAX))
+    if r.stdout.strip():
+        raise InputFailed(f"`{f.key}` {f.candidate[:9]} changes the sources of the web page LHPC "
+                          "ships prebuilt: on LHPC's `dev`, rebuild the page from this commit and "
+                          "move the pin with it", "Nothing was pushed.",
+                          fenced(r.stdout, CONFLICT_MAX))
+
+
 def check_constraints(lhpc: Path, manifest_text: str, moved, runner=run, python=PYTHON,
                       clock=None) -> str:
     """The constraints check. `moved` = the findings that move (key = source path, candidate,
@@ -638,6 +663,7 @@ def check_constraints(lhpc: Path, manifest_text: str, moved, runner=run, python=
                                  "check it against its constraints",
                                  "Re-run; if it persists, hold the pin.",
                                  fenced(r.stderr, CONFLICT_MAX))
+            check_page(f, co, runner, clock)
             reqs = declared(co / g.subdir if g.subdir else co, g.names,
                             f"`{g.checkout}` {f.candidate[:9]}")
             venv = tmp / "venv"

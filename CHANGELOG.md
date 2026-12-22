@@ -4,6 +4,8 @@ Milestones only.
 
 ## Unreleased
 
+- MeshChat follows its branch's latest commit. A commit that changes the sources of its web page keeps
+  its pin with an issue: LHPC ships that page prebuilt.
 - The Sideband app, PlatformIO and the Meshtastic decoder's `pycryptodomex` follow PyPI. The app and
   the Sideband checkout move only together, to the same version.
 - The run summary says when a newer Node, JDK, build container, PC image base or Espressif QEMU
