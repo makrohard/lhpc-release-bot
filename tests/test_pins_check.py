@@ -506,33 +506,58 @@ def test_the_resolve_argv_and_what_is_not_resolved(tmp_path):
     assert next(c for c in box.calls if "venv" in c)[:3] == [pc.PYTHON, "-m", "venv"]
 
 
-@pytest.mark.parametrize("path,refused", [("package-lock.json", True), ("src/frontend/App.vue", True),
-                                          ("app.py", False)])
-def test_a_move_that_changes_a_prebuilt_pages_sources_keeps_its_pin(tmp_path, monkeypatch, path, refused):
+def _page_move(tmp_path, monkeypatch, path, texts=("old", "new")):
+    """An upstream whose two commits hold `path` with `texts` (None: without it), as a move of a checkout
+    with a prebuilt page: the move and a runner with real git, the rest as in the other tests."""
     up = tmp_path / "upstream"
     (up / "src" / "frontend").mkdir(parents=True)
     _git("init", "-q", cwd=up)
     (up / "requirements.txt").write_text("fixture-core>=1.0\n")
     shas = []
-    for text in ("old", "new"):
-        (up / path).write_text(text)
+    for text in texts:
+        if text is None:
+            (up / path).unlink(missing_ok=True)
+        else:
+            (up / path).write_text(text)
         _git("add", "-A", cwd=up)
-        _git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", text, cwd=up)
+        _git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "c", cwd=up)
         shas.append(pc.run(["git", "-C", str(up), "rev-parse", "HEAD"]).stdout.strip())
     box = _Box(tmp_path, up)
     _wheel(box.wheels, "fixture-core", "1.9")
     monkeypatch.setitem(pc.PREBUILT_PAGE, "src/cli", pc.PREBUILT_PAGE["src/meshchat"])
 
-    def runner(argv, **kw):                       # git for real, the rest as in the other tests
+    def runner(argv, **kw):
         return pc.run(argv, **kw) if argv[0] == "git" else box(argv, **kw)
-    move = [SimpleNamespace(key="src/cli", current=shas[0], candidate=shas[1], remote=str(up))]
+    return SimpleNamespace(key="src/cli", current=shas[0], candidate=shas[1], remote=str(up)), runner
+
+
+@pytest.mark.parametrize("path,texts,refused", [
+    ("package-lock.json", ("old", "new"), True), ("src/frontend/App.vue", ("old", "new"), True),
+    ("src/frontend/New.vue", (None, "new"), True), ("src/frontend/Old.vue", ("old", None), True),
+    ("app.py", ("old", "new"), False)])
+def test_a_move_that_changes_a_prebuilt_pages_sources_keeps_its_pin(tmp_path, monkeypatch, path, texts, refused):
+    f, runner = _page_move(tmp_path, monkeypatch, path, texts)
     if refused:
         with pytest.raises(pc.InputFailed, match="web page LHPC ships prebuilt") as exc:
-            pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, move, runner=runner)
+            pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, [f], runner=runner)
         assert path in exc.value.detail
     else:
-        line = pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, move, runner=runner)
-        assert f"`src/cli` {shas[1][:9]}: fits cli-constraints.txt" in line
+        line = pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, [f], runner=runner)
+        assert f"`src/cli` {f.candidate[:9]}: fits cli-constraints.txt" in line
+
+
+@pytest.mark.parametrize("cut_off,failure", [(False, pc.InputFailed), (True, pc.CheckFailed)])
+def test_an_old_pin_that_cannot_be_fetched_keeps_that_pin_only(tmp_path, monkeypatch, cut_off, failure):
+    f, real = _page_move(tmp_path, monkeypatch, "app.py")
+    f.current = "0" * 40                                          # upstream does not have it
+
+    def runner(argv, **kw):
+        if cut_off and argv[-1] == f.current:
+            return subprocess.CompletedProcess(argv, 124, "", "")
+        return real(argv, **kw)
+    with pytest.raises(failure, match="could not be compared with") as exc:
+        pc.check_constraints(_lhpc(tmp_path, "1.9"), MANIFEST, [f], runner=runner)
+    assert exc.type is failure                                    # InputFailed is a CheckFailed too
 
 
 def test_nothing_moved_under_a_constraints_file_runs_nothing(tmp_path):

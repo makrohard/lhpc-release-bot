@@ -626,9 +626,9 @@ def check_page(f, co: Path, runner, clock) -> None:
         r = clock.call(runner, ["git", "-C", str(co), "diff", "--name-only", f.current,
                                 f.candidate, "--", *PREBUILT_PAGE[f.key]])
     if r.returncode != 0:
-        raise CheckFailed(f"`{f.key}` {f.current[:9]} could not be compared with "
-                          f"{f.candidate[:9]}", "Re-run; if it persists, hold the pin.",
-                          fenced(r.stderr, CONFLICT_MAX))
+        failed = InputFailed if _judged(r.returncode) else CheckFailed
+        raise failed(f"`{f.key}` {f.current[:9]} could not be compared with {f.candidate[:9]}",
+                     "Re-run; if it persists, hold the pin.", fenced(r.stderr, CONFLICT_MAX))
     if r.stdout.strip():
         raise InputFailed(f"`{f.key}` {f.candidate[:9]} changes the sources of the web page LHPC "
                           "ships prebuilt: on LHPC's `dev`, rebuild the page from this commit and "
