@@ -54,11 +54,9 @@ why = "upstream develops on `dev`; its tags lag the branch by design"
 [source."src/openhop-core"]
 track = "tip"
 why = "openHop's `dev` is the active line; `main` carries the PyPI releases and is not equivalent"
-freeze = "held for the 0.17.2 hotfix, thaw after v0.17.2"
 
 [source."src/openhop-repeater"]
 track = "tip"
-freeze = "held for the 0.17.2 hotfix, thaw after v0.17.2"
 
 [source."src/meshcore-webui"]
 track = "tip"
