@@ -534,7 +534,7 @@ def _page_move(tmp_path, monkeypatch, path, texts=("old", "new")):
 
 @pytest.mark.parametrize("path,texts,refused", [
     ("package-lock.json", ("old", "new"), True), ("src/frontend/App.vue", ("old", "new"), True),
-    ("src/frontend/New.vue", (None, "new"), True), ("src/frontend/Old.vue", ("old", None), True),
+    ("src/frontend/New.vue", (None, "new"), True), ("src/frontend/style.css", ("old", None), True),
     ("src/shared/Card.vue", (None, "new"), True), ("src/tools/page.html", ("old", "new"), True),
     ("app.py", ("old", "new"), False), ("src/backend/app.py", ("old", "new"), False)])
 def test_a_move_that_changes_a_prebuilt_pages_sources_keeps_its_pin(tmp_path, monkeypatch, path, texts, refused):
