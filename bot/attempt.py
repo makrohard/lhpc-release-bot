@@ -1,7 +1,7 @@
 """The attempt record: what this run has already changed in the world.
 
-A run publishes binaries before it can prove them, and pushes a controller release before it can
-cut an image. Between those points the world is in a state only this run knows about, so that
+A run makes binaries public before it can release them, and pushes a controller release before it
+can cut an image. Between those points the world is in a state only this run knows about, so that
 state has to survive the run — including a run that is cancelled, or whose last job never starts.
 
 It lives in an ISSUE in the bot's own repository, for three reasons: an issue never expires (run
@@ -69,6 +69,7 @@ class Attempt:
     index_snapshot: dict = field(default_factory=dict)   # taken from the index before any publish
     published: dict = field(default_factory=dict)        # unit -> the entry THIS build produced
     dispatched: list = field(default_factory=list)       # units a publish may have started for
+    waiting: list = field(default_factory=list)          # units built, public only once proven
     runs: dict = field(default_factory=dict)             # name -> its `record_run` record
     image_tag: str = ""
     integration: str = ""       # "" | "fast-forward" | "pr:<number>" | "already-on-dev"
@@ -159,8 +160,8 @@ class Attempt:
                 f"- base (main at start): `{self.base_sha[:9] or '?'}`",
                 f"- candidate commit: `{self.candidate_sha[:9] or '—'}`",
                 f"- candidate branch: `{self.branch or '—'}`",
-                f"- binary publishes started: {', '.join(self.dispatched) or 'none'}",
-                f"- binary entries this attempt published: "
+                f"- binary builds started: {', '.join(self.dispatched) or 'none'}",
+                f"- binary entries this attempt built: "
                 f"{', '.join(sorted(self.published)) or 'none'}",
                 f"- dev integration: {self.integration or '—'}",
                 f"- image tag: `{self.image_tag or '—'}`",

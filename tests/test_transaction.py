@@ -322,8 +322,8 @@ def test_v3_the_publishers_run_field_is_not_part_of_what_the_fragment_states():
 
 
 def test_v3_the_build_stage_takes_its_own_entry_with_build_run_as_published(tmp_path, monkeypatch):
-    """The same through the public path: a green v3 build whose live entry carries the
-    publisher's `build_run` counts as published."""
+    """The same through the public path: a green v3 build whose waiting entry carries the
+    publisher's `build_run` counts as this run's."""
     import json
 
     from bot import cli
@@ -335,10 +335,11 @@ def test_v3_the_build_stage_takes_its_own_entry_with_build_run_as_published(tmp_
     ctx = _BuildCtx(tmp_path)
     ctx.att.binary_index = "index-v3.json"
     entry = cli.entry_from_fragment(_frag(), "meshtastic", CAND)
-    live = dict(entry, inputs={"meshtastic": "f" * 64}, published_at="2026-11-14T08:00:00Z",
-                build_run="777.1")
+    waiting = dict(entry, inputs={"meshtastic": "f" * 64}, published_at="2026-11-14T08:00:00Z",
+                   build_run="777.1")
     ctx.gh.release_asset = lambda repo, tag, name: json.dumps(
-        {"schema": 3, "stacks": {"meshtastic": [live]}}).encode()
+        {"schema": 3, "stacks": {"meshtastic": [waiting] if name == "waiting-777.json" else []}}
+    ).encode()
     ctx.gh.wait = lambda repo, run_id, bound: {"conclusion": "success", "workflow_id": 9,
                                                "run_attempt": 1, "head_sha": "c" * 40,
                                                "html_url": "https://example.invalid/b/777"}
@@ -859,6 +860,26 @@ def test_a_recovery_after_an_interrupted_withdrawal_waits_for_it_and_does_not_wi
         repo, run_id, bound, **kw)
     assert _recover(ctx) == 0
     assert 900 in waited and ctx.dispatches == [] and ctx.att.state == "restored"
+
+
+def test_recovery_waits_for_a_running_move_and_never_cancels_it():
+    """A prove job that died in its wait leaves the move writing the public list. Recovery reads
+    that list only after the move has ended, and lets it end: an upload cut short could leave the
+    release without its index."""
+    from bot import cli
+    old = v3entry("8")
+    ctx = _RecoverCtx(fragment=core(_own()), live=[old], snapshot=[old], ci="success",
+                      runs={"publish-waiting": {"repo": cli.BIN, "id": 901, "workflow": 11,
+                                                "attempt": 1}})
+    cancelled, wait = [], ctx.wait
+    ctx.cancel = lambda repo, run_id: cancelled.append(int(run_id))
+    ctx.wait = lambda repo, run_id, bound, **kw: (
+        {"status": "in_progress"} if int(run_id) == 901 else wait(repo, run_id, bound, **kw))
+    with pytest.raises(cli.Stop) as stop:
+        _recover(ctx)
+    assert "publish-waiting (run 901) is still running" in stop.value.next_action + str(stop.value)
+    assert 777 in cancelled and 901 not in cancelled
+    assert ctx.dispatches == [] and ctx.closed == []
 
 
 @pytest.mark.parametrize("withdraw, said", [

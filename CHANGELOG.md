@@ -4,6 +4,8 @@ Milestones only.
 
 ## Unreleased
 
+- New binaries become public only after the test lab passed the candidate (lhpc-binaries'
+  `publish-waiting`); before, they were public as soon as they were built.
 - MeshChat follows its branch's latest commit. A commit that changes the sources of its web page keeps
   its pin with an issue: LHPC ships that page prebuilt.
 - The Sideband app, PlatformIO and the Meshtastic decoder's `pycryptodomex` follow PyPI. The app and

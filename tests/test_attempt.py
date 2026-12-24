@@ -467,15 +467,18 @@ def _target_frag(stack, target, n):
 class _TargetsCtx:
     """`stage_build` on index-v3 with a stack built for several targets. The build of the n-th
     dispatched target is run 700 + n; `red` holds the run ids whose build fails, `unclaimed` the
-    run ids whose fragment cannot be read. `log` is what happened, in order."""
+    run ids whose fragment cannot be read. Each run leaves `waiting-<run id>.json` in the release;
+    `files` replaces the content of a run's file (None: there is no such file). `index` is the
+    public list. `log` is what happened, in order."""
 
     attempt_id = ""
     run_id = "500"
     run_url = "https://example.invalid/run/500"
 
     def __init__(self, stack, index, red=(), unclaimed=(), timeouts=(), regress=(),
-                 open_issue=""):
+                 open_issue="", files=None):
         self.gh = self.bot_gh = self
+        self.files = files or {}
         self.stack, self.index, self.red, self.unclaimed = stack, index, set(red), set(unclaimed)
         # `regress`: red runs GitHub returns with the builder commit that was recorded.
         self.timeouts, self.regress, self.open_issue = set(timeouts), set(regress), open_issue
@@ -502,7 +505,17 @@ class _TargetsCtx:
     # --- Gh
     def release_asset(self, repo, tag, name):
         import json
-        return json.dumps(self.index).encode()
+        import re
+        run = re.fullmatch(r"waiting-(\d+)\.json", name)
+        if not run:
+            assert name == self.att.binary_index
+            return json.dumps(self.index).encode()
+        run_id = int(run[1])
+        stack, target = self.frags[run_id]
+        entries = self.files.get(run_id, [_target_entry(stack, target, run_id, own_run=run_id)])
+        if entries is None:
+            raise GitHubError(f"{repo} release {tag} has no asset {name!r}")
+        return json.dumps({"schema": 3, "stacks": {stack: entries}}).encode()
 
     def dispatch(self, repo, workflow, ref, inputs=None):
         run_id = 700 + sum(1 for e in self.log if e[0] == "dispatch")
@@ -551,12 +564,9 @@ class _TargetsCtx:
 
 
 def _meshcom_index():
-    """meshcom on three targets; its NEWEST entry is a PC one (as daemon's is in the live index),
-    and the published builds of runs 700-702 lead their own target."""
-    old = [_target_entry("meshcom", t, 100 + i) for i, t in enumerate(TARGETS)]
-    own = {t: _target_entry("meshcom", t, 700 + i, own_run=700 + i)
-           for i, t in enumerate(("aarch64-trixie", "amd64-resolute", "amd64-trixie"))}
-    history = [own["amd64-resolute"], own["amd64-trixie"], own["aarch64-trixie"], *old]
+    """The public list: meshcom on three targets, its NEWEST entry a PC one (as daemon's is in
+    the live index). No build of this attempt is in it."""
+    history = [_target_entry("meshcom", t, 100 + i) for i, t in enumerate(reversed(TARGETS))]
     return {"schema": 3, "stacks": {"meshcom": history,
                                     "meshtastic": [_target_entry("meshtastic", TARGETS[0], 50)]}}
 
@@ -576,6 +586,7 @@ def test_a_stack_is_built_for_every_target_it_has_each_recorded_before_the_next(
     units = ["meshcom", "meshcom@amd64-resolute", "meshcom@amd64-trixie"]
     assert ctx.att.dispatched == units
     assert sorted(ctx.att.published) == units
+    assert ctx.att.waiting == units            # judged by their files: the public list has none
     assert ctx.log[:3] == [("save", units[:1], []), ("dispatch", "meshcom", "aarch64-trixie"),
                            ("save", units[:1], ["binary:meshcom"])]
     for unit, target in zip(units, ("aarch64-trixie", "amd64-resolute", "amd64-trixie"), strict=True):
@@ -590,8 +601,6 @@ def test_a_stack_with_only_a_pi_entry_is_built_once_as_before(monkeypatch):
     """meshtastic has no PC entry yet: one build, recorded under the stack name, as on the
     index.json path."""
     ctx = _TargetsCtx("meshtastic", _meshcom_index())
-    ctx.index["stacks"]["meshtastic"].insert(0, _target_entry("meshtastic", TARGETS[0], 700,
-                                                              own_run=700))
     assert _build(monkeypatch, ctx, "meshtastic") == 0
     assert [e for e in ctx.log if e[0] == "dispatch"] == [("dispatch", "meshtastic",
                                                            "aarch64-trixie")]
@@ -652,6 +661,47 @@ def test_a_red_pc_build_is_flagged_and_never_stops_the_release(monkeypatch):
     assert sorted(ctx.att.published) == ["meshcom", "meshcom@amd64-trixie"]
 
 
+def test_a_pc_build_that_is_red_after_its_fragment_never_waits_for_the_move(monkeypatch):
+    """Its fragment is this attempt's (recovery needs it), but its publish step may never have run:
+    its run id would make the whole move stop on a file that is not there."""
+    ctx = _TargetsCtx("meshcom", _meshcom_index(), red={701})
+    assert _build(monkeypatch, ctx, "meshcom") == 0
+    assert "meshcom@amd64-resolute" in ctx.att.published
+    assert ctx.att.waiting == ["meshcom", "meshcom@amd64-trixie"]
+
+
+@pytest.mark.parametrize("entries, said", [
+    (None, "waiting-700.json"),
+    ([], "waiting-700.json does not hold"),
+    ([_target_entry("meshcom", "aarch64-trixie", 699, own_run=699)], "waiting-700.json does not hold"),
+])
+def test_a_green_pi_build_without_its_own_waiting_entry_stops_the_release(monkeypatch, entries, said):
+    from bot import cli
+    ctx = _TargetsCtx("meshcom", _meshcom_index(), files={700: entries})
+    with pytest.raises(cli.Stop, match=said):
+        _build(monkeypatch, ctx, "meshcom")
+    assert ctx.att.waiting == []
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_a_build_for_index_json_is_judged_by_the_public_list_and_never_waits(monkeypatch, live):
+    """The older controllers' index has no waiting files: its build is public at once."""
+    import json
+
+    from bot import cli
+    ctx = _TargetsCtx("meshcom", {"schema": 2, "stacks": {}}, files={700: None})
+    ctx.att.binary_index = "index.json"
+    entry = cli.entry_from_fragment(json.dumps(_target_frag("meshcom", TARGETS[0], 700)),
+                                    "meshcom", CAND, TARGETS[0])
+    ctx.index["stacks"]["meshcom"] = entry if live else {}
+    if live:
+        assert _build(monkeypatch, ctx, "meshcom") == 0
+    else:
+        with pytest.raises(cli.Stop, match="not the live one"):
+            _build(monkeypatch, ctx, "meshcom")
+    assert ctx.att.waiting == []
+
+
 def test_a_pc_build_that_misses_the_shared_deadline_is_flagged_and_stays_recorded(monkeypatch):
     """It may still publish later, so recovery must still know its run."""
     ctx = _TargetsCtx("meshcom", _meshcom_index(), timeouts={702}, unclaimed={702})
@@ -681,7 +731,7 @@ def test_an_index_entry_naming_no_target_stops_the_build_before_any_dispatch(mon
     refuses before it starts any writer."""
     from bot.attempt import Unreadable
     index = _meshcom_index()
-    del index["stacks"]["meshcom"][3]["target"]
+    del index["stacks"]["meshcom"][0]["target"]
     ctx = _TargetsCtx("meshcom", index)
     with pytest.raises(Unreadable, match="names no target"):
         _build(monkeypatch, ctx, "meshcom")

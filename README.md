@@ -115,8 +115,8 @@ proved.
 |---|---|---|
 | pins | nothing (no release token; a read-only `GITHUB_TOKEN`): reads upstream, refreshes LHPC's lock and, when the run may push and something moved, tries each moved input alone against its constraints file, makes the plan's edit with those that fit and runs both Python pin checks below on it; its one output goes to the plan | only an unexpected failure (the plan then stops: `pins-job`) |
 | plan | pushes a candidate branch | the `pins` job failed or its output is unreadable (`pins-job`), upstream or LHPC moved between the two jobs (`pins-stale`), or the lock it passed on is not only the libraries already locked, at their committed majors and markers, plain release versions, sha256 hashes (`pins-lock`) — these three in every mode; no access, an unresolved earlier attempt, a policy gap, an upstream fault, nothing moved, a constraints check that could not run (a component whose new commit requires what its LHPC constraints file does not allow keeps its pin instead: resolved with pip on Python 3.13 from its declared names only, so an option, URL or path line in its pyproject or `requirements.txt` counts as not fitting; the reason names the requirement and the pin when that pair can be proven, otherwise it carries pip's diagnostics; the bot never edits a constraints file), or LHPC's `requirements.txt` that is not what its pyproject resolves to on Python 3.13 (compared by content: name, version, marker, hashes; the bot rewrites it only through its `lhpc-libraries` input, within each library's major); these two are checked in `pins` and stop here, after the edit, never in `watch-only` |
-| build | publishes the candidate binaries: each moved stack once per target it already has in `index-v3.json` (the Pi's and every PC target), the targets side by side | the Pi's build, its smoke test or its clean-runtime test; a PC target's failure is noted and flagged, never a stop |
-| prove | nothing; it also starts the PC image's gate runs (`install-pc.yml`, and beside the release lane the test lab with `pc_verify`, a run of its own), and a gate job that is not `success` on the candidate marks the PC image withheld in the attempt issue, never a stop | any required job on the candidate that is not `success`, or any release-lane case the candidate requires by name that did not pass — missing and skipped included |
+| build | builds the candidate binaries: each moved stack once per target it already has in `index-v3.json` (the Pi's and every PC target), the targets side by side; each build waits in a file of its own that no box reads | the Pi's build, its smoke test or its clean-runtime test; a PC target's failure is noted and flagged, never a stop |
+| prove | once every required job is green, `index-v3.json`: lhpc-binaries' `publish-waiting` makes the waiting builds public. It also starts the PC image's gate runs (`install-pc.yml`, with builds waiting only after they are public, and beside the release lane the test lab with `pc_verify`, a run of its own), and a gate job that is not `success` on the candidate marks the PC image withheld in the attempt issue, never a stop | any required job on the candidate that is not `success`, or any release-lane case the candidate requires by name that did not pass — missing and skipped included; a move to the public index that is not confirmed |
 | release | `main` and its tag, in ONE atomic push; the candidate branch is removed | `main` moved meanwhile, or the tag exists |
 | integrate | fast-forwards `dev`, or opens a pull request | nothing: its failure never unmakes the release |
 | image | tags `loraham-images` (its annotation names any image a gate withheld: `withhold: <variant>`), waits for every variant not withheld (lite, desktop, pc-headless) | a red build, a draft release, missing evidence of a built variant, a withheld image published anyway, or a tag that no longer names this release's controller |
@@ -126,10 +126,12 @@ A run the bot waits on (controller CI, test lab, binary build, image build) whos
 
 When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history newer controllers read); in `index-v3.json` nothing is restored: an entry of a new composition stays (only a controller with exactly those pins selects it), and a rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
 
-The order is forced by the proof: the aarch64 test lab installs MeshCom and Meshtastic from the
-published index, so the candidate binaries have to be live before the lane can run. Between that
-publish and the proof, a fresh install of a moved stack on the released `main` is refused with
-the channel's typed message and offered the source build. Installed boxes are untouched.
+The test lab gets the run ids of the waiting builds (its `waiting` input) and installs exactly these.
+A red Pi run therefore leaves the public index as it was. The Pi's verdict moves the PC builds too;
+the lab does not run the daemon's build or one for Ubuntu 26.04 (`amd64-resolute`). Between the move
+and the release, a fresh install of a moved stack on the released `main` is refused with the channel's
+typed message and offered the source build. Installed boxes are untouched. A candidate whose manifest
+names `index.json` has no waiting builds: its binaries are public before the proof.
 
 ## What you see
 
@@ -377,7 +379,8 @@ id. GitHub keeps one waiting run per workflow group, so a retry that waits is dr
 of this workflow is queued; the hold stands, and the next Monday tries again.
 
 Recovery settles before it restores. A rollback that raced a publisher still running would be
-undone by it a minute later, so a writer that will not stop keeps the attempt open instead. A
+undone by it a minute later, so a writer that will not stop keeps the attempt open instead. A move of
+proven builds is never cancelled, only waited for: an upload cut short could leave no index. A
 publish whose own run id was never recorded — a dispatch whose reply was lost — is settled the
 only way it can be: nothing is concluded about it while any build is still running.
 

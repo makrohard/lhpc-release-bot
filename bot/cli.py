@@ -51,6 +51,7 @@ BOT = os.environ.get("GITHUB_REPOSITORY", "makrohard/lhpc-release-bot")
 CI_WORKFLOW = "ci.yml"
 TESTLAB_WORKFLOW = "testlab.yml"
 BUILD_WORKFLOW = "build.yml"
+MOVE_WORKFLOW = "publish-waiting.yml"     # makes waiting builds public (`_publish_waiting`)
 IMAGE_WORKFLOW = "build-images.yml"
 # The job that runs the release lane's cases.
 LANE_JOB = "release-verify"
@@ -89,11 +90,12 @@ IMAGE_GATES = {"pc-headless": (("install-pc", "doc-run (debian13)"),
                                ("testlab-pc", "release-verify-x86"))}
 # Read and reported as a degraded issue, never gating.
 FLAG_JOBS = (("install-pc", "doc-run (ubuntu2604)"),)
-# Every gate run starts together with the Pi run (the PC testlab run is a dispatch of its own,
-# in its own LHPC concurrency group). The gates are waited for one after the other once the Pi
-# verdict is in; each gets this from the end of the previous wait, for the part of its run
-# that outlasts the Pi run (install-pc up to 17 min; measured 2026-12-05: Pi run 73, PC run 36 min).
-IMAGE_GATE_WAIT = 20 * 60
+# The PC testlab run starts together with the Pi run (a dispatch of its own, in its own LHPC
+# concurrency group), and so does install-pc, unless builds wait: it installs from the public
+# index, so it then starts after their move. The gates are waited for one after the other once
+# the Pi verdict is in; each gets this from the end of the previous wait (install-pc up to 17 min;
+# measured 2026-12-05: Pi run 73, PC run 36 min).
+IMAGE_GATE_WAIT = 40 * 60
 # The prove job's own ceiling (release.yml `prove: timeout-minutes`; a test reads the file) and
 # what it needs outside stage_prove's waits (job set-up before, verdict and saves after). A gate
 # wait never outlasts the prove job: one cut short withholds its image, never kills the stage.
@@ -103,7 +105,7 @@ PROVE_MARGIN_S = 15 * 60
 # LHPC CI's wait is NOT a constant here: it is read from the candidate's own ci.yml (`ci_bound`).
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
 BOUNDS = {"binary": 190 * 60, "testlab": 280 * 60, "image": 330 * 60,
-          "settle": 60 * 60, "web": 320 * 60}
+          "settle": 60 * 60, "web": 320 * 60, "move": 30 * 60}
 # The release lane's own case count. A lane that reports fewer has lost cases, whatever its
 # colour; the exact names are the lane's contract and are checked individually.
 # Where the controller states which lane cases a release requires. Read from the CANDIDATE,
@@ -1116,8 +1118,9 @@ def rehearsal_publish_refusal(att: Attempt, need) -> str:
 
 
 def stage_build(ctx: Ctx) -> int:
-    """Publish ONE stack's candidate binaries, one per target it has — the first change to the
-    world outside this bot.
+    """Build ONE stack's candidate binaries, one per target it has — the first change to the
+    world outside this bot. On index-v3.json each build waits in its run's own file, which no
+    box reads, until the prove stage moves it (`_publish_waiting`); on index.json it is live.
 
     One stack per job: each has its own time bound, and a failure names exactly one entry. The
     entry this attempt owns is taken from the child's OWN validated fragment, never from
@@ -1198,8 +1201,7 @@ def stage_build(ctx: Ctx) -> int:
             att.notes.append(f"{unit} binary not published (a PC target, not a stop): "
                              f"{stop.observed}")
             ctx.summary(f"\n{unit}: {stop.observed} Not a stop: a PC target.")
-    if seen:
-        ctx.save_attempt(number, att)
+    ctx.save_attempt(number, att)
     if pc:
         _degraded(ctx, "binary", seen, set(pc))
     return 0
@@ -1207,7 +1209,8 @@ def stage_build(ctx: Ctx) -> int:
 
 def _judge_build(ctx: Ctx, att: Attempt, number: int, unit: str, run: dict, entry, v3: bool):
     """One unit's build: it finished, it is green, its fragment is claimable, and its entry is
-    the live one. Stops otherwise."""
+    in the run's waiting file (index-v3.json; the unit then joins `att.waiting`) or the live one
+    (index.json). Stops otherwise."""
     rec = att.runs[f"binary:{unit}"]
     run_id = int(rec["id"])
     if run.get("timed_out"):
@@ -1226,17 +1229,30 @@ def _judge_build(ctx: Ctx, att: Attempt, number: int, unit: str, run: dict, entr
         # last log lines — what a firmware or runner move failed on, without opening the run.
         raise Stop("build", f"the {unit} binary build did not succeed "
                    f"({run.get('conclusion')}).",
-                   "Recovery restores the index for whatever this attempt published; nothing "
-                   "was released.",
+                   "Recovery undoes what this attempt changed; nothing was released.",
                    detail=_red_runs(ctx, {f"binary:{unit}": rec}) or run.get("html_url", ""))
     if not entry:
         raise Stop("build", f"the {unit} build reported success but published no fragment this "
                    f"attempt can claim.",
                    "Nothing was released. Inspect the publish job before re-running.",
                    detail=run.get("html_url", ""))
-    live = _live_index(ctx, att.binary_index).get("stacks", {})
-    if not (published_first(unit_view(live), unit, entry) if v3
-            else _canon(live.get(unit)) == _canon(entry)):
+    if v3:
+        name = f"waiting-{run_id}.json"
+        try:
+            waiting = _live_index(ctx, name).get("stacks", {})
+        except GitHubError as exc:
+            raise Stop("build", f"the {unit} build left no readable {name}: {exc}",
+                       "Nothing was released. Inspect the publish job before re-running.",
+                       detail=run.get("html_url", "")) from exc
+        if not published_first(unit_view(waiting), unit, entry):
+            raise Stop("build", f"{name} does not hold the {unit} entry this build produced.",
+                       "Nothing was released. Inspect the publish job before re-running.",
+                       detail=run.get("html_url", ""))
+        if unit not in att.waiting:
+            att.waiting.append(unit)
+        ctx.summary(f"built {unit}: {entry.get('sha256', '?')[:12]}, waiting for the test lab")
+        return
+    if _canon(_live_index(ctx, att.binary_index).get("stacks", {}).get(unit)) != _canon(entry):
         raise Stop("build", f"the {unit} entry this build produced is not the live one — "
                    f"somebody published in between.",
                    "Nothing was released. Recovery will report the conflict rather than "
@@ -1518,7 +1534,7 @@ def _candidate_entry(ctx: Ctx, rec: dict, unit: str, candidate_sha: str):
 
 def _live_index(ctx: Ctx, name: str) -> dict:
     """The published index this attempt publishes into (`index.json` or `index-v3.json`, as the
-    candidate's manifest names it), read through the AUTHENTICATED API.
+    candidate's manifest names it) or a build run's waiting file, read through the AUTHENTICATED API.
 
     Not the public download URL: that is served by a CDN which can return the previous bytes
     for a while after a pointer switch, and a rollback decided on stale bytes is a decision
@@ -1591,16 +1607,19 @@ def stage_prove(ctx: Ctx) -> int:
     number, att = ctx.find_attempt(ctx.attempt_id)
     if not att:
         raise Stop("prove", "this run has no attempt record.", "Re-run from the start.")
-    testlab = ctx.gh.dispatch(LHPC, TESTLAB_WORKFLOW, att.branch, {"release_verify": "true"})
+    testlab = ctx.gh.dispatch(LHPC, TESTLAB_WORKFLOW, att.branch,
+                              {"release_verify": "true", **_waiting_input(att)})
     att.runs["testlab"] = ctx.record_run(LHPC, testlab)
     ctx.save_attempt(number, att)
-    refused = _dispatch_gate_runs(ctx, att, number, list(GATE_RUNS))
+    # install-pc installs from the public index: with builds waiting it can only follow their move.
+    after_move = ["install-pc"] if att.waiting else []
+    refused = _dispatch_gate_runs(ctx, att, number, [k for k in GATE_RUNS if k not in after_move])
 
     problems, runs, junit = prove_verdict(ctx, att, number)
 
     if problems:
-        # Record WHO the red runs blame, before stopping. Acting on it here would be wrong: the
-        # index still holds this attempt's binaries, and a hold written before the rollback
+        # Record WHO the red runs blame, before stopping. Acting on it here would be wrong:
+        # index.json still holds this attempt's binaries, and a hold written before the rollback
         # would describe a composition that does not exist yet. Recovery acts on this.
         att.regression = _blamed(ctx, att, runs, junit)
         if att.regression:
@@ -1611,8 +1630,8 @@ def stage_prove(ctx: Ctx) -> int:
             ctx.save_attempt(number, att)
         raise Stop("prove", "the candidate is not proven:\n\n"
                    + "\n".join(f"- {p}" for p in problems),
-                   "Recovery restores whatever this attempt published and deletes the candidate "
-                   "branch; nothing was released.",
+                   "Recovery undoes what this attempt changed and deletes the candidate branch; "
+                   "nothing was released.",
                    # The verdict's runs only: an image gate run is never a cause of this stop
                    # (recovery cancels it with every other recorded run).
                    detail=_red_runs(ctx, {k: att.runs[k] for k in ("ci", "testlab")
@@ -1620,6 +1639,9 @@ def stage_prove(ctx: Ctx) -> int:
     ctx.summary(f"every required job succeeded on `{att.candidate_sha[:9]}`, and the release "
                 f"lane ran its cases.")
 
+    if att.waiting:
+        _publish_waiting(ctx, att, number, started)
+    refused.update(_dispatch_gate_runs(ctx, att, number, after_move))
     withheld, seen, examined = image_gate_verdict(ctx, att, number, refused, started)
     att.withheld = sorted(withheld)
     att.notes += [f"image {v} withheld: " + "; ".join(withheld[v]) for v in att.withheld]
@@ -1632,6 +1654,44 @@ def stage_prove(ctx: Ctx) -> int:
     return 0
 
 
+def _waiting_runs(att: Attempt) -> str:
+    """The build runs of the units that wait, as both `waiting` (testlab) and `runs` (the move)
+    take them: ids separated by blanks."""
+    return " ".join(str(att.runs[f"binary:{unit}"]["id"]) for unit in att.waiting)
+
+
+def _waiting_input(att: Attempt) -> dict:
+    """The testlab input that installs the waiting builds; none without one."""
+    return {"waiting": _waiting_runs(att)} if att.waiting else {}
+
+
+def _publish_waiting(ctx: Ctx, att: Attempt, number: int, started: float) -> None:
+    """Make the proven builds public, all in one upload (lhpc-binaries publish-waiting.yml), and
+    read the index back. Stops when that is not confirmed. A cancelled move is asked for once
+    more: GitHub cancels a run that waits for the publisher's group when another one queues, and
+    a repeat is safe."""
+    for _ in range(2):
+        move = ctx.gh.dispatch(BIN, MOVE_WORKFLOW, "main", {"runs": _waiting_runs(att)})
+        rec = att.runs["publish-waiting"] = ctx.record_run(BIN, move)
+        ctx.save_attempt(number, att)                   # BEFORE the wait: recovery settles it
+        run = _wait(ctx, rec, _gate_bound(BOUNDS["move"], started), att, number)
+        if run.get("conclusion") != "cancelled":
+            break
+    if run.get("conclusion") != "success":
+        raise Stop("prove", "the proven binaries could not be made public "
+                   f"({run.get('conclusion') or 'not finished'}).",
+                   "Nothing was released. Inspect the publish-waiting run before re-running.",
+                   detail=run.get("html_url", ""))
+    live = unit_view(_live_index(ctx, att.binary_index).get("stacks", {}))
+    missing = [u for u in att.waiting if not published_first(live, u, att.published[u])]
+    if missing:
+        raise Stop("prove", f"the move succeeded, but {', '.join(missing)} is not the newest entry "
+                   f"of {att.binary_index} — somebody published in between.",
+                   "Nothing was released. Compare the index with the waiting builds before "
+                   "re-running.", detail=run.get("html_url", ""))
+    ctx.summary(f"published {', '.join(att.waiting)}.")
+
+
 def _dispatch_gate_runs(ctx: Ctx, att: Attempt, number: int, keys: list) -> dict:
     """Start the named GATE_RUNS on the candidate branch, each recorded before anything waits.
     A refused dispatch stops nothing: `{key: reason}` comes back, and the images that run gates
@@ -1639,6 +1699,8 @@ def _dispatch_gate_runs(ctx: Ctx, att: Attempt, number: int, keys: list) -> dict
     refused = {}
     for key in keys:
         repo, workflow, inputs = GATE_RUNS[key]
+        if workflow == TESTLAB_WORKFLOW:
+            inputs = {**inputs, **_waiting_input(att)}
         try:
             run_id = ctx.gh.dispatch(repo, workflow, att.branch, dict(inputs))
         except GitHubError as exc:
@@ -1939,8 +2001,8 @@ def stage_release(ctx: Ctx) -> int:
     now = ctx.gh.ref(LHPC, "heads/main")
     if now != att.base_sha:
         raise Stop("release", f"`main` moved from {att.base_sha[:9]} to {now[:9]} during this "
-                   f"run.", "Someone released meanwhile. The index is rolled back and the "
-                   "candidate branch deleted; re-run to rebase on the new main.")
+                   f"run.", "Someone released meanwhile. Recovery deletes the candidate "
+                   "branch; re-run to rebase on the new main.")
     if ctx.gh.ref(LHPC, f"tags/{tag}"):
         raise Stop("release", f"the tag {tag} already exists.",
                    "Recover this attempt by hand: the version was taken by someone else.")
@@ -2592,12 +2654,14 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
     if forgotten:
         unsettled.append(f"{', '.join(forgotten)} dispatched with no recorded run, so its "
                          f"publisher cannot be identified or waited for")
-    for _name, rec in att.runs.items():
+    for name, rec in att.runs.items():
+        if name == "publish-waiting":
+            continue        # its builds are proven, and an upload cut short can leave no index
         repo = rec.get("repo", BIN) if isinstance(rec, dict) else BIN
         rid = int(rec["id"]) if isinstance(rec, dict) else int(rec)
         ctx.gh.cancel(repo, rid)
     for name, rec in att.runs.items():
-        if not (name.startswith("binary:") or name == "rollback"):
+        if not (name.startswith("binary:") or name in ("rollback", "publish-waiting")):
             continue
         rid = int(rec["id"]) if isinstance(rec, dict) else int(rec)
         run = ctx.gh.wait(BIN, rid, BOUNDS["settle"], poll_s=15, rerun=False)

@@ -835,7 +835,7 @@ class _GateCtx(_GreenLaneCtx):
 
     def __init__(self, *, pi="success", debian="success", ubuntu="success", x86="success",
                  drop=(), sha=CAND, refuse=(), timeouts=(), unreadable=None, attempts=None,
-                 flag_issue=False):
+                 flag_issue=False, waiting=(), move="success", newer=False):
         def job(name, conclusion, head=CAND):
             return {"name": name, "conclusion": conclusion, "head_sha": head}
         install = [j for j in (job(DEBIAN, debian, sha), job(UBUNTU, ubuntu))
@@ -846,6 +846,20 @@ class _GateCtx(_GreenLaneCtx):
             8: install,
             # The PC run's other jobs are not the gate, whatever their colour.
             9: [job("testlab", "failure"), job("testlab-x86", "failure"), job(X86, x86)]})
+        # `waiting`: units whose builds wait. The public list gets them when the move is started;
+        # `newer`: somebody else's entry comes before them.
+        self.entries = {u: {"filename": f"{n}.tar.zst", "sha256": f"{n:064x}",
+                            "target": u.partition("@")[2] or cli.PI_TARGET}
+                        for n, u in enumerate(waiting, 70)}
+        self.att.binary_index, self.att.waiting = "index-v3.json", list(waiting)
+        self.att.published = dict(self.entries)
+        self.att.runs.update({f"binary:{u}": {"repo": cli.BIN, "id": n}
+                              for n, u in enumerate(waiting, 70)})
+        self.public, self.newer = {}, newer
+        self.moves = [move] if isinstance(move, str) else list(move)      # one per dispatched move
+        if waiting:     # a PC build that failed after its fragment: claimed, but it does not wait
+            self.att.published["meshcom@amd64-resolute"] = {"filename": "x"}
+            self.att.runs["binary:meshcom@amd64-resolute"] = {"repo": cli.BIN, "id": 79}
         self.refuse, self.timeouts = refuse, timeouts
         self.unreadable, self.attempts = unreadable or {}, attempts or {}
         self.flag_issue, self.calls, self.waited, self.closed = flag_issue, [], [], []
@@ -859,6 +873,8 @@ class _GateCtx(_GreenLaneCtx):
         # The interface names, written out: a rename on either side must fail here.
         if workflow == "install-pc.yml":
             return 8
+        if workflow == "publish-waiting.yml":
+            return 10
         return 9 if (inputs or {}).get("pc_verify") == "true" else 6
 
     def dispatch(self, repo, workflow, ref, inputs=None):
@@ -866,10 +882,25 @@ class _GateCtx(_GreenLaneCtx):
         self.calls.append((run_id, dict(inputs or {}), [w for w, _ in self.waited]))
         if run_id in self.refuse:
             raise cli.GitHubError(f"POST {workflow} dispatches -> 422")
+        if run_id == 10:
+            for unit, entry in self.entries.items():
+                other = [dict(entry, sha256="f" * 64)] if self.newer else []
+                self.public.setdefault(unit.partition("@")[0], []).extend(
+                    [*other, dict(entry, published_at="2026-12-24T12:00:00Z", build_run="70.1")])
         return run_id
+
+    def release_asset(self, repo, tag, name):
+        import json
+        assert name == "index-v3.json"
+        return json.dumps({"schema": 3, "stacks": self.public}).encode()
 
     def wait(self, repo, run_id, bound, external=None):
         self.waited.append((int(run_id), bound))
+        if int(run_id) == 10:
+            assert '"publish-waiting"' in self.bodies[-1], "recorded before it is waited for"
+            return ({"timed_out": True} if 10 in self.timeouts else
+                    {"head_sha": CAND, "workflow_id": 42, "run_attempt": 1,
+                     "conclusion": self.moves.pop(0), "html_url": "u"})
         if self.unreadable.get(int(run_id)) == "wait":
             raise cli.GitHubError(f"GET /actions/runs/{run_id} -> 502")
         if int(run_id) in self.timeouts:
@@ -928,7 +959,7 @@ def test_green_pc_gates_withhold_nothing_and_a_red_ubuntu_run_is_only_reported()
     ({"drop": (DEBIAN,)}, f"{DEBIAN}: no such job in the run"),
     ({"sha": "d" * 40}, f"{DEBIAN}: ran on ddddddddd, not the candidate"),
     ({"attempts": {8: 2}}, f"{DEBIAN}: run attempt 2 is not the recorded 1"),
-    ({"timeouts": (8,)}, f"{DEBIAN}: did not finish within 20 min"),
+    ({"timeouts": (8,)}, f"{DEBIAN}: did not finish within 40 min"),
 ])
 def test_a_debian_job_that_is_not_green_on_this_candidate_withholds_the_pc_image(over, reason):
     ctx = _GateCtx(**over)
@@ -969,6 +1000,50 @@ def test_every_gate_run_starts_beside_the_pi_run():
     order = [i for i, _ in ctx.waited]
     assert order.index(6) < order.index(8) and order.index(6) < order.index(9)
     assert dict(ctx.waited)[8] == dict(ctx.waited)[9] == cli.IMAGE_GATE_WAIT
+
+
+WAITING = ("meshcom", "meshcom@amd64-trixie")
+
+
+def test_waiting_builds_are_tested_then_moved_and_only_then_installed_on_a_pc():
+    """Both lab runs install the waiting builds by their run ids. The move starts after the Pi
+    verdict, install-pc (it reads the public list) after the move."""
+    ctx = _GateCtx(waiting=WAITING)
+    assert cli.stage_prove(ctx) == 0
+    assert [(i, inputs) for i, inputs, _ in ctx.calls] == [
+        (6, {"release_verify": "true", "waiting": "70 71"}),
+        (9, {"pc_verify": "true", "waiting": "70 71"}), (10, {"runs": "70 71"}), (8, {})]
+    started = {i: waited for i, _, waited in ctx.calls}
+    assert started[9] == [] and 6 in started[10] and 10 in started[8]
+    assert ctx.att.withheld == []
+
+
+def test_a_move_cancelled_in_the_publishers_queue_is_asked_for_once_more():
+    ctx = _GateCtx(waiting=WAITING, move=("cancelled", "success"))
+    assert cli.stage_prove(ctx) == 0
+    assert [i for i, _, _ in ctx.calls] == [6, 9, 10, 10, 8]
+
+
+def test_a_red_pi_lane_leaves_the_waiting_builds_where_they_are():
+    ctx = _GateCtx(pi="failure", waiting=WAITING)
+    with pytest.raises(cli.Stop):
+        cli.stage_prove(ctx)
+    assert [i for i, _, _ in ctx.calls] == [6, 9]           # no move, no install-pc
+    assert ctx.public == {}
+
+
+@pytest.mark.parametrize("over, said", [
+    ({"move": "failure"}, "could not be made public (failure)"),
+    ({"move": ("cancelled", "cancelled")}, "could not be made public (cancelled)"),
+    ({"timeouts": (10,)}, "could not be made public (not finished)"),
+    ({"newer": True}, "meshcom, meshcom@amd64-trixie is not the newest entry"),
+])
+def test_a_move_that_is_not_confirmed_stops_the_release(over, said):
+    ctx = _GateCtx(waiting=WAITING, **over)
+    with pytest.raises(cli.Stop) as stop:
+        cli.stage_prove(ctx)
+    assert said in stop.value.observed
+    assert 8 not in [i for i, _, _ in ctx.calls]
 
 
 def test_a_red_pi_lane_stops_and_the_running_pc_run_is_never_its_cause():
