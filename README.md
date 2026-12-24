@@ -6,9 +6,9 @@ Once a week it asks what has moved upstream, and if anything has: moves the pins
 binaries those pins cover, proves the result in the test lab, releases a patch, and cuts the
 image. It opens an issue saying what it found and what state it left behind whenever it stops.
 
-There is one moment that cannot be undone. Before it, a failure restores everything the run
-changed and releases nothing. After it — `main` and its tag pushed together — the release
-stands, and what is left is finished or repaired rather than reversed.
+There is one moment that cannot be undone. Before it, a failure releases nothing; recovery deletes
+the candidate branch and reconciles the binary index. After it — `main` and its tag pushed
+together — the release stands, and what is left is finished or repaired rather than reversed.
 
 It exists because the pins are what a NEW box gets. An existing box is updated by its operator; a
 fresh image carries whatever the manifest pinned on the day it was built, and keeping that current by
