@@ -1011,7 +1011,9 @@ class _World:
             said = said.pop(0)
         if isinstance(said, Exception):
             raise said
-        return io.BytesIO(said)
+        answer = io.BytesIO(said)
+        answer.headers = {"Content-Length": str(len(said))}
+        return answer
 
     def run(self, mode="full", between=lambda: None):
         """Both jobs: `stage_pins`, then `stage_plan` on its output. Returns the plan's ctx, or

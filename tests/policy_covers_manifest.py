@@ -22,6 +22,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from bot.gh import with_retries
 from bot.manifest import pinned_sources
 from bot.upstream import freeze_of, load_policy, policy_gaps
 
@@ -40,14 +41,14 @@ def main() -> int:
     if args and not (args[:1] == ["--manifest"] and len(args) == 2):
         print("usage: python -m tests.policy_covers_manifest [--manifest PATH]", file=sys.stderr)
         return 2
-    main_text = _fetch(MANIFEST)
+    main_text = with_retries(_fetch, MANIFEST)
     text = Path(args[1]).read_text() if args else main_text
     policy = load_policy(Path(__file__).resolve().parents[1] / "policy.toml")
     sources = pinned_sources(text)
     # A candidate never replaces main: main's sources still need their rules (a run checks main),
     # and a rule stays live while main, dev or the candidate pins its source.
     required = sorted({s.path for s in sources} | {s.path for s in pinned_sources(main_text)})
-    gaps = policy_gaps(policy, required, [s.path for s in pinned_sources(_fetch(DEV_MANIFEST))])
+    gaps = policy_gaps(policy, required, [s.path for s in pinned_sources(with_retries(_fetch, DEV_MANIFEST))])
     for gap in gaps:
         print(f"::error::{gap}")
     # A frozen input is still tracked and still reported every run; it is simply not movable

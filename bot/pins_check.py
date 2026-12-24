@@ -623,6 +623,8 @@ def check_page(f, co: Path, runner, clock) -> None:
     built from differs between the pin and the candidate."""
     if f.key not in PREBUILT_PAGE:
         return
+    # One try, here and in check_constraints: these checks share one bound, and nothing is pushed yet.
+    # A failed fetch keeps that pin; in the last check of all moved pins together it stops the plan.
     r = clock.call(runner, ["git", "-C", str(co), "fetch", "-q", "--depth", "1", f.remote,
                             f.current])
     if r.returncode == 0:

@@ -40,7 +40,7 @@ from .attempt import (
     record_of_labelled_issue,
     recovery_decision,
 )
-from .gh import GET_RETRY_WAITS, RUN_VISIBLE_S, GitHub, GitHubError
+from .gh import GET_RETRY_WAITS, RUN_VISIBLE_S, GitHub, GitHubError, with_retries
 from .redaction import scrub
 
 LHPC = "makrohard/loraham-pi-control"
@@ -131,13 +131,20 @@ class Stop(RuntimeError):
         self.unchanged, self.recovery = False, None
 
 
-def git(*args, cwd=None, check=True) -> str:
-    try:
-        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False,
-                           timeout=1800)
-    except subprocess.TimeoutExpired:
-        # Its text and traceback name the command, and a clone's command carries the token URL.
-        raise RuntimeError(scrub(f"git {' '.join(args)}: no answer within 1800 s")) from None
+def git(*args, cwd=None, check=True, timeout=1800, waits=()) -> str:
+    """`waits`: for a clone or a read, a failed git is run again after each of them; one that gave
+    no answer within `timeout` seconds is not."""
+    for wait in (*waits, None):
+        try:
+            r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False,
+                               timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Its text and traceback name the command, and a clone's command carries the token URL.
+            raise RuntimeError(
+                scrub(f"git {' '.join(args)}: no answer within {timeout} s")) from None
+        if r.returncode == 0 or wait is None:
+            break
+        time.sleep(wait)
     if check and r.returncode != 0:
         # Scrubbed HERE, not at the reporter: the clone URL carries the token, and this message
         # is what the catch-all handler puts into a public issue.
@@ -208,7 +215,7 @@ class Ctx:
         cred = token or self.token                  # none in the `pins` job
         url = (f"https://x-access-token:{cred}@github.com/{repo}.git" if cred
                else f"https://github.com/{repo}.git")
-        git("clone", "-q", url, str(dest))
+        git("clone", "-q", url, str(dest), waits=GET_RETRY_WAITS)
         git("-c", "advice.detachedHead=false", "checkout", "-q", ref or "main", cwd=dest)
         git("config", "user.name", "lhpc-release-bot", cwd=dest)
         git("config", "user.email", "lhpc-release-bot@users.noreply.github.com", cwd=dest)
@@ -429,17 +436,6 @@ def _keep_pairs(found, kept: dict, policy: dict, sources, remote) -> list:
     return _keep(found, up.unpaired(found, policy.get("extra", {})), sources, remote)
 
 
-def _with_retries(download, version: str):
-    """`download(version)` with the usual tries of a read (bot/gh.py)."""
-    for wait in (*GET_RETRY_WAITS, None):
-        try:
-            return download(version)
-        except (OSError, http.client.HTTPException) as exc:     # urllib's errors are OSErrors
-            if wait is None or getattr(exc, "code", 500) < 500:
-                raise
-            time.sleep(wait)
-
-
 def _checksum_data(lhpc: Path, moved) -> tuple:
     """What the edit needs from the moved releases' own files, downloaded once per job:
     `({key: data}, {key: why there is none})`. Graywolf: the fetch script with the release's
@@ -451,9 +447,9 @@ def _checksum_data(lhpc: Path, moved) -> tuple:
         try:
             if f.key == "extra.graywolf":
                 data[f.key] = mf.add_graywolf_checksums(
-                    script, f.candidate, _with_retries(_graywolf_sums, f.candidate))
+                    script, f.candidate, with_retries(_graywolf_sums, f.candidate))
             elif f.key == "extra.meshtastic-web":
-                data[f.key] = _with_retries(_meshtastic_web_sha, f.candidate)
+                data[f.key] = with_retries(_meshtastic_web_sha, f.candidate)
         except (OSError, http.client.HTTPException, mf.BadChecksums) as exc:
             kept[f.key] = f"the checksums of {f.candidate} could not be had ({exc})"
     return data, kept
@@ -1013,9 +1009,12 @@ def _meshtastic_web_sha(version: str) -> str:
     import urllib.request
     url = f"https://github.com/meshtastic/web/releases/download/v{version}/build.tar"
     with urllib.request.urlopen(url, timeout=180) as r:            # noqa: S310 (fixed host)
-        digest = hashlib.sha256()
-        while chunk := r.read(1 << 20):
+        digest, size, got = hashlib.sha256(), r.headers.get("Content-Length"), 0
+        while chunk := r.read(1 << 20):           # a read in chunks ends a cut answer without an error
             digest.update(chunk)
+            got += len(chunk)
+    if size and got < int(size):
+        raise http.client.IncompleteRead(b"", int(size) - got)
     return digest.hexdigest()
 
 
@@ -1946,7 +1945,7 @@ def stage_release(ctx: Ctx) -> int:
                    "Recover this attempt by hand: the version was taken by someone else.")
 
     lhpc = ctx.clone(LHPC, att.branch)
-    git("fetch", "-q", "origin", att.candidate_sha, cwd=lhpc)
+    git("fetch", "-q", "origin", att.candidate_sha, cwd=lhpc, waits=GET_RETRY_WAITS)
     git("tag", "-a", tag, "-m", f"{att.version}\n\n"
         + cl.section_of((lhpc / "CHANGELOG.md").read_text(), att.version), att.candidate_sha,
         cwd=lhpc)
@@ -1996,7 +1995,7 @@ def stage_integrate(ctx: Ctx) -> int:
         print(f"integration already done: {att.integration}")
         return 0
     lhpc = ctx.clone(LHPC, "main")
-    git("fetch", "-q", "origin", "dev", cwd=lhpc)
+    git("fetch", "-q", "origin", "dev", cwd=lhpc, waits=GET_RETRY_WAITS)
     dev_now = ctx.gh.ref(LHPC, "heads/dev")
     if dev_now != att.base_sha and ctx.gh.is_ancestor(LHPC, att.candidate_sha, dev_now):
         # dev already contains the candidate; trust the remote rather than
@@ -2850,11 +2849,7 @@ WEB_UPSTREAM = "https://github.com/meshtastic/web"
 
 
 def _ls_remote(ref: str) -> str:
-    r = subprocess.run(["git", "ls-remote", WEB_UPSTREAM, ref], capture_output=True, text=True,
-                       check=False, timeout=120)
-    if r.returncode != 0:
-        raise RuntimeError(f"git ls-remote {ref}: {r.stderr.strip()[:200]}")
-    return r.stdout
+    return git("ls-remote", WEB_UPSTREAM, ref, timeout=120, waits=GET_RETRY_WAITS)
 
 
 def _web_upstream(ctx: Ctx) -> tuple:
