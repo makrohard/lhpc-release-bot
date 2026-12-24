@@ -125,12 +125,12 @@ proved.
 
 A run the bot waits on (controller CI, test lab, binary build, image build) whose first attempt is red only because a job lost its runner has its failed jobs re-run once, within the same time bound, and the second attempt is the one judged. Runner loss is what GitHub itself annotates on the job — "The runner has received a shutdown signal", "lost communication with the server" or "was not acquired by Runner" — and every other failed job must `needs` a lost one, directly or through other jobs (read from the run's own workflow file at its commit), and have started after it ended. The attempt issue notes the re-run. Any other red, a workflow file that cannot be read, too little time left, and a runner lost on any later attempt are judged as they are. In the test lab's `release-verify` and `slow-build` jobs (the two that write a JUnit), a job whose every failure carries the lanes' typed line `EXTERNAL-UNAVAILABLE what=<token>` — and no `STACK-REGRESSION` — failed on an external transfer, not on the candidate: its failed jobs are re-run after waits of 0, 1, 2, 5 and 10 minutes, at most five re-runs of either kind in one wait (six attempts), each only while the time left covers its wait plus the last attempt's duration. If the transfer is still unavailable after that, the release stops as `unproven, external`: that red names no stack, the next scheduled run tries again, and a `degraded gate: <job>` issue tracks it. A red `testlab` job, CI, or a transfer that failed before the JUnit was written is judged as an ordinary red (the lanes retry their own downloads first). Evidence read from the re-run's artifacts is the second attempt's own upload, or one from a carried-over job that finished before any failed job started; anything else reads as absent.
 
-When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history the current controller reads). In `index-v3.json` recovery withdraws the entries of an attempt that is not proven; a proven attempt's entries stay. A rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
+When a stage before the commit point fails, recovery reconciles the binary index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history the current controller reads). In `index.json` recovery restores the entries from before the attempt. In `index-v3.json` it restores nothing: it withdraws only the entries it can identify as this attempt's own, and only when the attempt is not proven; a proven attempt's entries and all others stay. An entry it cannot tell from somebody else's stops recovery, and a rebuild that replaced a composition already in the index stops it as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
 
 The order is forced by the proof: the aarch64 test lab installs MeshCom and Meshtastic from the
 published index, so the candidate binaries have to be live before the lane can run. Between that
-publish and the proof, an install or an update of a moved stack takes the candidate's binary, not yet
-proven: a box installs the newest published entry for its target. A box nobody updates is untouched.
+publication and proof, a binary install or update can take an unproven candidate. Withdrawing it does
+not remove installed copies.
 
 ## What you see
 
@@ -338,8 +338,8 @@ Two ways out, both from the same issue:
   `full` run owes only these two, that run dispatches `finish` itself, once per attempt (the
   record keeps `finish_run`), and stops without a release. A claim that recorded no finish run,
   or a finish run that ended with the attempt still owing, stops the run (`observe`) and names it;
-- nothing was released → `recover`, which cancels the children, WAITS for them to stop, takes its
-  unproven binaries out of the index and deletes the candidate branch.
+- nothing was released → `recover`, which cancels the children, WAITS for them to stop,
+  reconciles the binary index and deletes the candidate branch.
 
 **If you cannot tell which of those it is, run `recover` on that attempt first.** The two writes
 at the commit point go to two different systems — the atomic push to GitHub, then the state to
@@ -368,8 +368,8 @@ actually measured a failure is **failed**. A missing artifact is an
 infrastructure fault, and it must never be reported as a broken upstream.
 
 **An attempt that wrote a hold stays open until its retry is sent**, or is refused for good. Recovery
-clears the index and deletes the branch, but a job lost before the retry went out leaves the issue
-open, and it blocks every later release. The next full run finds it, stops, and its recovery sends the
+reconciles the binary index and deletes the branch, but a job lost before the retry went out leaves
+the issue open, and it blocks every later release. The next full run finds it, stops, and its recovery sends the
 retry and closes the attempt. So does `recover` with that attempt's id. If the reply to the dispatch
 was lost, the retry that did start is stopped the same way and another one takes its place.
 
@@ -391,7 +391,7 @@ record that has not yet reached the commit point and is still open. A candidate 
 binary publish is `prepared` for its whole proof, so that is the shape most likely to be left
 behind by a lost write, and leaving it there made the attempt permanently unfinishable and
 permanently blocking. A `restored` attempt is deliberately **not** promoted: it was rolled back,
-its binaries are out of the index, and a ref that happens to match is not evidence it released.
+and a ref that happens to match is not evidence it released.
 It also refuses to replace an index entry that is not the one this attempt published: another
 publish in between is reported as a conflict, never overwritten.
 
