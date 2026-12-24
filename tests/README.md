@@ -34,17 +34,30 @@ By the decision it protects:
 - **`test_changelog.py`** — the version scalars and the changelog, including the one conflict
   with `dev` that is resolved automatically. Also whether main's version may be released at all: its
   tag on main, and the next tag still free.
+- **`test_pins_check.py`** — LHPC's Python pins and library lock, with pip's real resolver, offline.
+- **`test_policy_dev_rule.py`** — a rule for a source only the controller's `dev` pins stops nothing.
+- **`test_freeze.py`** — a held input stays while the rest moves; **`test_autofreeze.py`** — which
+  stack a red names, the hold, its retry and its end.
+- **`test_candidate_commits.py`**, **`test_candidate_stages.py`** — the candidate is two commits, and
+  the merge back to a moved `dev` brings all of it.
 - **`test_attempt.py`** — what a run owes the world, and what a recovery may undo.
 - **`test_transaction.py`** — which binary entry this attempt may restore, and whether a
   published image really is this release's. `entry_key_vectors.json` is the same file in
   lhpc-binaries: both repositories must compute an index-v3 entry's key alike.
 - **`test_proof.py`** — what counts as proof that THIS candidate is green, and how much
   credential a publishing run must have left.
+- **`test_rerun.py`** — when a red run is re-run, and when it is not.
+- **`test_dispatch_lag.py`** — a run GitHub does not show yet is never read as "no such run".
+- **`test_lost_checkpoint.py`** — a release that was pushed but never recorded.
+- **`test_web.py`** — which web-client channel needs a build.
 - **`test_gh.py`** — which failed API call is tried again (a read on something passing), and
   which is not (a write, a refusal, a long `Retry-After`).
 - **`test_heartbeat.py`** — the empty commit that keeps the weekly schedule on, against real
   git.
 - **`test_report.py`** — what a failure issue says: who stopped, and the inputs it was moving.
+- **`test_recover_report.py`** — a repeated recovery reports only a changed outcome;
+  **`test_one_reporter.py`** — no two reports run at once; **`test_redaction.py`** — no credential
+  reaches anything the bot writes.
 - **`test_integration_branch.py`** — the one conflict resolved automatically, against real git
   history with a real conflict.
 

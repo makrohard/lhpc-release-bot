@@ -10,8 +10,8 @@ There is one moment that cannot be undone. Before it, a failure restores everyth
 changed and releases nothing. After it — `main` and its tag pushed together — the release
 stands, and what is left is finished or repaired rather than reversed.
 
-It exists because the pins are what a NEW box gets. Existing boxes update themselves; a fresh
-image carries whatever the manifest pinned on the day it was built, and keeping that current by
+It exists because the pins are what a NEW box gets. An existing box is updated by its operator; a
+fresh image carries whatever the manifest pinned on the day it was built, and keeping that current by
 hand across three repositories is a procedure nobody runs weekly.
 
 ## Contents
@@ -71,10 +71,11 @@ container, the PC image's base and Espressif's QEMU. The run summary shows our v
 upstream has a newer one, that one. A page that cannot be read is shown as "not read this time" and
 stops nothing.
 
-**It does not move the daemon, RadioLib or the shared chat source.** Not because they are
-risky, but because the lab SUBSTITUTES them: its manifest overlay retargets those two sources at
-local fakes, so a moved pin would not be exercised by one instruction. Those pins move by hand,
-with the box
+**It does not move what needs the real daemon:** the daemon with its RadioLib and Meshstick library,
+the chat source (the daemon's repository), the Meshtastic firmware and our Meshtastic bridge. The lab
+SUBSTITUTES the daemon and RadioLib: its manifest overlay retargets those two sources at local fakes,
+so a moved pin would not be exercised by one instruction. These pins are `manual`; the `why` of each
+in `policy.toml` says how it moves, by hand with the box
 [test matrix](https://github.com/makrohard/loraham-pi-control/blob/main/docs/test-matrix.md).
 
 Chat is not faked. Its source is the daemon's repository, so the lab builds and runs the real
@@ -83,7 +84,7 @@ stack, because the lab has more than one backend:
 
 | stack | what it runs against in the lane |
 |---|---|
-| daemon, chat, kiss, voice, graywolf | the FAKE daemon's implementation of the v112 wire protocol |
+| daemon, chat, kiss, voice, graywolf | the FAKE daemon's implementation of the wire protocol |
 | reticulum | its own SPI driver compiled against the FAKE RadioLib |
 | meshtastic | the real `meshtasticd`, on upstream's own `Module: sim` radio |
 | meshcom | the real firmware, in QEMU |
@@ -124,12 +125,12 @@ proved.
 
 A run the bot waits on (controller CI, test lab, binary build, image build) whose first attempt is red only because a job lost its runner has its failed jobs re-run once, within the same time bound, and the second attempt is the one judged. Runner loss is what GitHub itself annotates on the job — "The runner has received a shutdown signal", "lost communication with the server" or "was not acquired by Runner" — and every other failed job must `needs` a lost one, directly or through other jobs (read from the run's own workflow file at its commit), and have started after it ended. The attempt issue notes the re-run. Any other red, a workflow file that cannot be read, too little time left, and a runner lost on any later attempt are judged as they are. In the test lab's `release-verify` and `slow-build` jobs (the two that write a JUnit), a job whose every failure carries the lanes' typed line `EXTERNAL-UNAVAILABLE what=<token>` — and no `STACK-REGRESSION` — failed on an external transfer, not on the candidate: its failed jobs are re-run after waits of 0, 1, 2, 5 and 10 minutes, at most five re-runs of either kind in one wait (six attempts), each only while the time left covers its wait plus the last attempt's duration. If the transfer is still unavailable after that, the release stops as `unproven, external`: that red names no stack, the next scheduled run tries again, and a `degraded gate: <job>` issue tracks it. A red `testlab` job, CI, or a transfer that failed before the JUnit was written is judged as an ordinary red (the lanes retry their own downloads first). Evidence read from the re-run's artifacts is the second attempt's own upload, or one from a carried-over job that finished before any failed job started; anything else reads as absent.
 
-When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history newer controllers read); in `index-v3.json` nothing is restored: an entry of a new composition stays (only a controller with exactly those pins selects it), and a rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
+When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history the current controller reads). In `index-v3.json` recovery withdraws the entries of an attempt that is not proven; a proven attempt's entries stay. A rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
 
 The order is forced by the proof: the aarch64 test lab installs MeshCom and Meshtastic from the
 published index, so the candidate binaries have to be live before the lane can run. Between that
-publish and the proof, a fresh install of a moved stack on the released `main` is refused with
-the channel's typed message and offered the source build. Installed boxes are untouched.
+publish and the proof, an install or an update of a moved stack takes the candidate's binary, not yet
+proven: a box installs the newest published entry for its target. A box nobody updates is untouched.
 
 ## What you see
 
@@ -236,7 +237,7 @@ untested is released by that: the stack stays at its last proven pins until the 
 When `policy.toml` was edited at the same moment, it never overwrites that edit: the run stops, and
 the recovery of the next full run tries again to write the hold and send the retry.
 
-What it does, in order: recover the attempt and confirm the binary index is back, open or update
+What it does, in order: recover the attempt and confirm the binary index, open or update
 one incident per stack, labelled `auto-freeze`, write the holds into `policy.toml` on `main`, close
 the failure report with a link to the incidents, dispatch the retry, and close the attempt. An
 incident carries the rejected candidate, the retained one and the retry link.
@@ -312,7 +313,8 @@ Actions → Variables → `SCHEDULE_ENABLED` = `true`; to turn it off, remove it
 works either way.
 
 To pause everything including manual runs: Actions → release → **Disable workflow**. GitHub also
-disables an idle schedule after about 60 days.
+disables the schedule of a repository without activity for 60 days, so every scheduled run pushes one
+empty commit when `main` has had none for 28 days (the `heartbeat` job).
 
 ## When something is left behind
 
@@ -336,8 +338,8 @@ Two ways out, both from the same issue:
   `full` run owes only these two, that run dispatches `finish` itself, once per attempt (the
   record keeps `finish_run`), and stops without a release. A claim that recorded no finish run,
   or a finish run that ended with the attempt still owing, stops the run (`observe`) and names it;
-- nothing was released → `recover`, which cancels the children, WAITS for them to stop, puts the
-  binary index back and deletes the candidate branch.
+- nothing was released → `recover`, which cancels the children, WAITS for them to stop, takes its
+  unproven binaries out of the index and deletes the candidate branch.
 
 **If you cannot tell which of those it is, run `recover` on that attempt first.** The two writes
 at the commit point go to two different systems — the atomic push to GitHub, then the state to
@@ -366,7 +368,7 @@ actually measured a failure is **failed**. A missing artifact is an
 infrastructure fault, and it must never be reported as a broken upstream.
 
 **An attempt that wrote a hold stays open until its retry is sent**, or is refused for good. Recovery
-restores the index and deletes the branch, but a job lost before the retry went out leaves the issue
+clears the index and deletes the branch, but a job lost before the retry went out leaves the issue
 open, and it blocks every later release. The next full run finds it, stops, and its recovery sends the
 retry and closes the attempt. So does `recover` with that attempt's id. If the reply to the dispatch
 was lost, the retry that did start is stopped the same way and another one takes its place.
