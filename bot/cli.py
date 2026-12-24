@@ -1443,8 +1443,8 @@ def reconcile_v3(dispatched, ours: dict, live: dict, snapshot: dict) -> tuple:
     """index-v3.json, per unit in `dispatched`: (no-op, conflict). There is no restore:
     the history keeps every other composition; an unproven attempt's own entries leave it first.
 
-      no-op     live is the snapshot, or our entry is a NEW
-                composition: only a controller with exactly these pins and inputs selects it
+      no-op     live is the snapshot, or our entry is a NEW composition: it stays public, and
+                controllers since LHPC 0.14.0 take the newest entry whatever its commits
       conflict  our rebuild REPLACED a composition the snapshot already had (an older
                 controller's proven entry is gone), or the outcome is unknown or foreign
     """

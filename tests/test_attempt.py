@@ -495,6 +495,7 @@ class _TargetsCtx:
     def save_attempt(self, number, att):
         self.log.append(("save", list(att.dispatched), sorted(att.runs)))
         self.saved_notes.append(len(att.notes))
+        self.stored = Attempt.from_body(att.to_body())       # what the prove stage, another job, reads
 
     def record_run(self, repo, run_id):
         return {"repo": repo, "id": int(run_id), "workflow": 9, "attempt": 1, "sha": CAND}
@@ -587,6 +588,7 @@ def test_a_stack_is_built_for_every_target_it_has_each_recorded_before_the_next(
     assert ctx.att.dispatched == units
     assert sorted(ctx.att.published) == units
     assert ctx.att.waiting == units            # judged by their files: the public list has none
+    assert ctx.stored.waiting == units
     assert ctx.log[:3] == [("save", units[:1], []), ("dispatch", "meshcom", "aarch64-trixie"),
                            ("save", units[:1], ["binary:meshcom"])]
     for unit, target in zip(units, ("aarch64-trixie", "amd64-resolute", "amd64-trixie"), strict=True):

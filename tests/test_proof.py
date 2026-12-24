@@ -1016,6 +1016,14 @@ def test_waiting_builds_are_tested_then_moved_and_only_then_installed_on_a_pc():
     started = {i: waited for i, _, waited in ctx.calls}
     assert started[9] == [] and 6 in started[10] and 10 in started[8]
     assert ctx.att.withheld == []
+    assert ctx.att.runs["publish-waiting"]["repo"] == cli.BIN
+
+
+def test_a_pc_install_refused_after_the_move_withholds_the_pc_image_by_name():
+    ctx = _GateCtx(waiting=WAITING, refuse=(8,))
+    assert cli.stage_prove(ctx) == 0
+    assert ctx.att.withheld == ["pc-headless"]
+    assert f"{DEBIAN}: dispatch refused: POST install-pc.yml dispatches -> 422" in _notes(ctx)
 
 
 def test_a_move_cancelled_in_the_publishers_queue_is_asked_for_once_more():
@@ -1067,9 +1075,10 @@ def test_a_gate_wait_never_outlasts_the_prove_job(monkeypatch, left, bound):
                 now["t"] = (300 - 15) * 60 - left   # the prove job's 300 min less the margin
             return super().wait(repo, run_id, b, external)
 
-    ctx = _Slow(timeouts=(9,))
+    ctx = _Slow(timeouts=(9,), waiting=WAITING)
     assert cli.stage_prove(ctx) == 0
     assert dict(ctx.waited).get(9) == bound
+    assert dict(ctx.waited).get(10) == bound            # the move
     assert f"{X86}: did not finish within {round(bound / 60)} min" in _notes(ctx)
 
 

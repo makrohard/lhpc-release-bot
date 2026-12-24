@@ -124,14 +124,15 @@ proved.
 
 A run the bot waits on (controller CI, test lab, binary build, image build) whose first attempt is red only because a job lost its runner has its failed jobs re-run once, within the same time bound, and the second attempt is the one judged. Runner loss is what GitHub itself annotates on the job — "The runner has received a shutdown signal", "lost communication with the server" or "was not acquired by Runner" — and every other failed job must `needs` a lost one, directly or through other jobs (read from the run's own workflow file at its commit), and have started after it ended. The attempt issue notes the re-run. Any other red, a workflow file that cannot be read, too little time left, and a runner lost on any later attempt are judged as they are. In the test lab's `release-verify` and `slow-build` jobs (the two that write a JUnit), a job whose every failure carries the lanes' typed line `EXTERNAL-UNAVAILABLE what=<token>` — and no `STACK-REGRESSION` — failed on an external transfer, not on the candidate: its failed jobs are re-run after waits of 0, 1, 2, 5 and 10 minutes, at most five re-runs of either kind in one wait (six attempts), each only while the time left covers its wait plus the last attempt's duration. If the transfer is still unavailable after that, the release stops as `unproven, external`: that red names no stack, the next scheduled run tries again, and a `degraded gate: <job>` issue tracks it. A red `testlab` job, CI, or a transfer that failed before the JUnit was written is judged as an ordinary red (the lanes retry their own downloads first). Evidence read from the re-run's artifacts is the second attempt's own upload, or one from a carried-over job that finished before any failed job started; anything else reads as absent.
 
-When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history newer controllers read); in `index-v3.json` nothing is restored: an entry of a new composition stays (only a controller with exactly those pins selects it), and a rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
+When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history newer controllers read); in `index-v3.json` nothing is restored: an attempt that is not proven has its own entries withdrawn, a proven entry of a new composition stays public, and a rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
 
 The test lab gets the run ids of the waiting builds (its `waiting` input) and installs exactly these.
 A red Pi run therefore leaves the public index as it was. The Pi's verdict moves the PC builds too;
-the lab does not run the daemon's build or one for Ubuntu 26.04 (`amd64-resolute`). Between the move
-and the release, a fresh install of a moved stack on the released `main` is refused with the channel's
-typed message and offered the source build. Installed boxes are untouched. A candidate whose manifest
-names `index.json` has no waiting builds: its binaries are public before the proof.
+the lab does not run the daemon's build or one for Ubuntu 26.04 (`amd64-resolute`). From the move on,
+so already before the release, boxes with LHPC 0.14.0 or newer take the new builds: such a controller
+installs the newest entry for its target whatever its commits, and offers it to an installed stack as
+an update. A candidate whose manifest names `index.json` has no waiting builds: its binaries are
+public before the proof.
 
 ## What you see
 

@@ -350,8 +350,7 @@ def test_v3_the_build_stage_takes_its_own_entry_with_build_run_as_published(tmp_
 
 
 def test_v3_recover_leaves_a_new_composition_where_it_is():
-    """Nothing to undo: only a controller with exactly these pins and inputs selects it, and no
-    released one has them."""
+    """Nothing to undo: an entry of an unproven attempt is withdrawn before this is asked."""
     from bot.cli import reconcile_v3
     mine, old = v3entry("6", pin="2"), v3entry("8")
     noop, conflicts = reconcile_v3(["meshtastic"], {"meshtastic": core(mine)},
