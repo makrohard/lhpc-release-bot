@@ -1145,10 +1145,10 @@ def stage_build(ctx: Ctx) -> int:
     if not att.index_snapshot:
         live = _live_index(ctx, att.binary_index)
         if v3:
-            # Kept as keys: whole histories would push the issue body towards GitHub's 65,536-
-            # character cap, and recovery compares keys only. Keyed per unit, from the full entries,
-            # because an entry key does not name its target.
-            live = dict(live, stacks={u: [entry_key(e) for e in h]
+            # Kept as short keys: the history only grows, and an issue body holds 65,536 characters.
+            # Recovery compares these keys only. Keyed per unit, from the full entries, because a
+            # key does not name its target.
+            live = dict(live, stacks={u: [short_key(e) for e in h]
                                       for u, h in unit_view(live.get("stacks") or {}).items()})
         att.index_snapshot = live
     # Every target the stack already has, from the snapshot: a re-run of this job builds the same
@@ -1398,6 +1398,15 @@ def entry_key(e) -> list:
     return [e.get("filename"), e.get("sha256"), digest(e), digest(composition(e))]
 
 
+def short_key(e) -> str:
+    """An entry as the attempt record keeps it: `<sha256> <fp> <comp>` of its `entry_key`, each 16
+    hex, a fifth of the full key's text. Entries, full keys and short keys compare alike."""
+    if isinstance(e, str):
+        return e
+    _, sha, fp, comp = entry_key(e)
+    return f"{str(sha)[:16]} {fp} {comp}"
+
+
 def _same_build(a: dict, b: dict) -> bool:
     """The same published artifact, compared on everything the fragment states. `inputs`,
     `published_at` and `build_run` are the publisher's own fields in index-v3.json; the fragment
@@ -1453,11 +1462,11 @@ def reconcile_v3(dispatched, ours: dict, live: dict, snapshot: dict) -> tuple:
         mine, history = ours.get(stack), live.get(stack) or []
         before = snapshot.get(stack) or []
         found = _ours_in(history, mine) if mine else None
-        keys = [entry_key(e) for e in history]
+        keys = [short_key(e) for e in history]
         if found is None:
-            (noop if keys == [entry_key(e) for e in before] else conflicts).append(stack)
-        elif _same_build(found, mine) and not any(entry_key(e)[3] == entry_key(found)[3]
-                                                    for e in before):
+            (noop if keys == [short_key(e) for e in before] else conflicts).append(stack)
+        elif _same_build(found, mine) and not any(short_key(e).split()[2] == entry_key(found)[3]
+                                                  for e in before):
             noop.append(stack)
         else:
             conflicts.append(stack)
@@ -2512,11 +2521,12 @@ def stage_finalize(ctx: Ctx) -> int:
 
 
 def _replaced(stack: str, live: dict, snapshot: dict) -> str:
-    """A v3 conflict line: the stack, and each snapshot entry no longer in the index, by its key."""
-    now = [entry_key(e) for e in live.get(stack) or []]
-    gone = [k for k in (entry_key(e) for e in snapshot.get(stack) or []) if k not in now]
-    return stack + "".join(f"; the snapshot's {k[0]} (sha256 {k[1]}) is no longer in the index"
-                           for k in gone)
+    """A v3 conflict line: the stack, and each snapshot entry no longer in the index, by the start
+    of its sha256 (the file's name holds the whole of it)."""
+    now = [short_key(e) for e in live.get(stack) or []]
+    gone = [k for k in (short_key(e) for e in snapshot.get(stack) or []) if k not in now]
+    return stack + "".join(f"; the snapshot's build with sha256 {k.split()[0]}... is no longer in "
+                           "the index" for k in gone)
 
 
 def _recover_stop(ctx: Ctx, number: int, att: Attempt, outcome: str, stop: Stop,

@@ -578,6 +578,18 @@ def _build(monkeypatch, ctx, stack):
     return cli.stage_build(ctx)
 
 
+def test_the_record_fits_an_issue_beside_the_largest_index_a_box_reads(monkeypatch):
+    """The record names every entry of the index, and the index only grows. A box reads an index
+    of at most 1 MiB, some 650 entries; an issue body holds 65,536 characters, of which this
+    attempt's own builds and runs may need 20,000."""
+    index = _meshcom_index()
+    index["stacks"]["daemon"] = [_target_entry("daemon", TARGETS[0], n) for n in range(1000, 1650)]
+    ctx = _TargetsCtx("meshcom", index)
+    assert _build(monkeypatch, ctx, "meshcom") == 0
+    assert len(ctx.att.index_snapshot["stacks"]["daemon"]) == 650
+    assert len(ctx.att.to_body()) < 45_536
+
+
 def test_a_stack_is_built_for_every_target_it_has_each_recorded_before_the_next(monkeypatch):
     """meshcom has Pi and two PC targets: three builds, each with its target, each written down
     (unit, then its run) before the next is started, and all started before any is waited for.

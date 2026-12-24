@@ -517,13 +517,12 @@ def test_the_entry_key_is_the_one_the_binaries_repository_computes():
          "entry-changed-in-place"])
 def test_v3_a_snapshot_of_keys_gives_the_verdicts_of_a_snapshot_of_entries(ours, live, before,
                                                                            want):
-    """Records written before keys hold whole entries and must still read; new ones hold keys.
-    Both give the same verdict for every case recovery tells apart."""
-    from bot.cli import entry_key, reconcile_v3
-    full = reconcile_v3(["meshtastic"], ours, {"meshtastic": live}, {"meshtastic": before})
-    keys = reconcile_v3(["meshtastic"], ours, {"meshtastic": live},
-                        {"meshtastic": [entry_key(e) for e in before]})
-    assert full == keys == want
+    """Records written before keys hold whole entries, later ones full keys, and must still read;
+    new ones hold short keys. All give the same verdict for every case recovery tells apart."""
+    from bot.cli import entry_key, reconcile_v3, short_key
+    for form in (dict, entry_key, short_key):
+        assert reconcile_v3(["meshtastic"], ours, {"meshtastic": live},
+                            {"meshtastic": [form(e) for e in before]}) == want, form.__name__
 
 
 # ------------------------------------------------ recovery: an unproven attempt's OWN v3 entries
@@ -556,7 +555,7 @@ class _RecoverCtx:
             run_id="100", state="mutated", version="0.3.16", base_sha="b" * 40,
             candidate_sha=CAND, binary_index="index-v3.json", dispatched=["meshtastic"],
             published={"meshtastic": fragment} if fragment else {},
-            index_snapshot={"schema": 3, "stacks": {"meshtastic": [cli.entry_key(e)
+            index_snapshot={"schema": 3, "stacks": {"meshtastic": [cli.short_key(e)
                                                                     for e in snapshot]}},
             runs={"ci": {"repo": cli.LHPC, "id": 5, "workflow": 42, "attempt": 1, "sha": CAND},
                   "testlab": {"repo": cli.LHPC, "id": 6, "workflow": 42, "attempt": 1,
@@ -674,7 +673,7 @@ class _TargetsRecoverCtx(_RecoverCtx):
         self.index = {"schema": 3, "stacks": {"meshtastic": list(live)}}
         self.att.dispatched = ["meshtastic", "meshtastic@amd64-trixie"]
         self.att.index_snapshot = {"schema": 3, "stacks": {
-            u: [cli.entry_key(e) for e in h] for u, h in snapshot_by_unit.items()}}
+            u: [cli.short_key(e) for e in h] for u, h in snapshot_by_unit.items()}}
         self.att.runs["binary:meshtastic@amd64-trixie"] = dict(BUILD, id=778, repo=cli.BIN)
 
     def artifact_member(self, repo, run_id, name, member, attempt=1):
@@ -796,8 +795,8 @@ def test_an_unproven_rebuild_that_replaced_a_proven_entry_is_withdrawn_and_names
     with pytest.raises(cli.Stop) as stop:
         _recover(ctx)
     assert ctx.index["stacks"]["meshtastic"] == []
-    assert f"{e0['filename']} (sha256 {e0['sha256']})" in stop.value.observed
-    assert e1["filename"] not in stop.value.observed
+    assert f"sha256 {e0['sha256'][:16]}" in stop.value.observed
+    assert e1["sha256"][:16] not in stop.value.observed
     assert ctx.att.state == "mutated"
 
 
@@ -809,8 +808,7 @@ def test_a_snapshot_entry_replaced_by_the_same_file_of_another_run_is_named():
     ctx = _RecoverCtx(fragment=core(e1), live=[e1], snapshot=[e0], ci="success")
     with pytest.raises(cli.Stop) as stop:
         _recover(ctx)
-    assert f"{e0['filename']} (sha256 {e0['sha256']}) is no longer in the index" \
-        in stop.value.observed
+    assert f"sha256 {e0['sha256'][:16]}... is no longer in the index" in stop.value.observed
     assert ctx.dispatches == []
 
 
