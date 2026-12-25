@@ -4,6 +4,8 @@ Milestones only.
 
 ## Unreleased
 
+- A failed PC build withholds the PC image only. Before, the images builder found no binary for it and built
+  no image at all, the Pi's neither.
 - The attempt record names the index's entries by short keys: with a longer history it would have passed
   the size of a GitHub issue, and every release with new binaries would have failed.
 - New binaries become public only after the test lab passed the candidate (lhpc-binaries'

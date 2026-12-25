@@ -88,6 +88,8 @@ GATE_RUNS = {"install-pc": (LHPC, INSTALL_PC_WORKFLOW, {}),
 # gated by the release gate itself (REQUIRED_CI + REQUIRED_TESTLAB), so they need no entry.
 IMAGE_GATES = {"pc-headless": (("install-pc", "doc-run (debian13)"),
                                ("testlab-pc", "release-verify-x86"))}
+# The target whose builds such an image installs.
+IMAGE_TARGETS = {"pc-headless": "amd64-trixie"}
 # Read and reported as a degraded issue, never gating.
 FLAG_JOBS = (("install-pc", "doc-run (ubuntu2604)"),)
 # The PC testlab run starts together with the Pi run (a dispatch of its own, in its own LHPC
@@ -1746,6 +1748,8 @@ def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
     A gate job is green only when it succeeded on the candidate, in the run attempt recorded.
     Anything else withholds its image with a reason: red, skipped, missing, another commit or
     attempt, a run that did not finish, a refused dispatch, evidence that could not be read.
+    So does a build for the image's target that is not public: the images builder checks the index
+    for all images of a tag at once, so without its binary the PC image would stop the Pi's too.
     `withheld`: image -> reasons. `seen` (every job not green, a flag job included) and `examined`
     feed the `image-gate` degraded issue; only a run whose jobs were read is examined, so a run
     nobody read closes no issue."""
@@ -1775,6 +1779,8 @@ def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
             seen[name] = (f"{problem}; its image is withheld" if name in names
                           else f"{problem} (reported only, gates nothing)")
     withheld = {image: [f"{j}: {why[(k, j)]}" for k, j in gates if (k, j) in why]
+                + [f"{u}: its new build is not public" for u in att.dispatched
+                   if split_unit(u)[1] == IMAGE_TARGETS[image] and u not in att.waiting]
                 for image, gates in IMAGE_GATES.items()}
     return {i: r for i, r in withheld.items() if r}, seen, examined
 

@@ -860,6 +860,7 @@ class _GateCtx(_GreenLaneCtx):
         if waiting:     # a PC build that failed after its fragment: claimed, but it does not wait
             self.att.published["meshcom@amd64-resolute"] = {"filename": "x"}
             self.att.runs["binary:meshcom@amd64-resolute"] = {"repo": cli.BIN, "id": 79}
+            self.att.dispatched = [*waiting, "meshcom@amd64-resolute"]
         self.refuse, self.timeouts = refuse, timeouts
         self.unreadable, self.attempts = unreadable or {}, attempts or {}
         self.flag_issue, self.calls, self.waited, self.closed = flag_issue, [], [], []
@@ -1017,6 +1018,17 @@ def test_waiting_builds_are_tested_then_moved_and_only_then_installed_on_a_pc():
     assert started[9] == [] and 6 in started[10] and 10 in started[8]
     assert ctx.att.withheld == []
     assert ctx.att.runs["publish-waiting"]["repo"] == cli.BIN
+
+
+def test_a_failed_pc_build_withholds_the_pc_image_although_every_gate_is_green():
+    """The images builder checks the public list for all images of a tag at once: one without its
+    binary would stop the Pi images too. Ubuntu 26.04's build (failed as well) is in no image."""
+    ctx = _GateCtx(waiting=("meshcom",))
+    ctx.att.dispatched.append("meshcom@amd64-trixie")
+    assert cli.stage_prove(ctx) == 0
+    assert ctx.att.withheld == ["pc-headless"]
+    assert ("image pc-headless withheld: meshcom@amd64-trixie: its new build is not public"
+            in ctx.att.notes)
 
 
 def test_a_pc_install_refused_after_the_move_withholds_the_pc_image_by_name():
