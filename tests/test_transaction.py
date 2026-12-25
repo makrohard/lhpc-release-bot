@@ -551,6 +551,7 @@ class _RecoverCtx:
         self.index = {"schema": 3, "stacks": {"meshtastic": list(live)}}
         self.ci, self.withdraw = ci, withdraw
         self.dispatches, self.saved, self.summaries, self.closed = [], [], [], []
+        self.moving = ()            # publish-waiting runs GitHub lists as not finished
         self.att = Attempt(
             run_id="100", state="mutated", version="0.3.16", base_sha="b" * 40,
             candidate_sha=CAND, binary_index="index-v3.json", dispatched=["meshtastic"],
@@ -582,8 +583,9 @@ class _RecoverCtx:
     def is_ancestor(self, repo, a, b):
         return False
 
-    def unfinished_runs(self, repo, workflow=""):
-        return []
+    def unfinished_runs(self, repo, workflow, confirm_s=0.0):
+        assert (repo, workflow) == (self.cli.BIN, "publish-waiting.yml") and confirm_s > 60
+        return [{"id": i} for i in self.moving]
 
     def cancel(self, repo, run_id):
         pass
@@ -859,15 +861,17 @@ def test_a_recovery_after_an_interrupted_withdrawal_waits_for_it_and_does_not_wi
     assert 900 in waited and ctx.dispatches == [] and ctx.att.state == "restored"
 
 
-def test_recovery_waits_for_a_running_move_and_never_cancels_it():
-    """A prove job that died in its wait leaves the move writing the public list. Recovery reads
-    that list only after the move has ended, and lets it end: an upload cut short could leave the
-    release without its index."""
+@pytest.mark.parametrize("recorded", [True, False])
+def test_recovery_waits_for_a_running_move_and_never_cancels_it(recorded):
+    """A prove job that died in its wait leaves the move writing the public list; one that lost the
+    reply to its dispatch leaves no run id either. Recovery reads that list only after the move has
+    ended, and lets it end: an upload cut short could leave the release without its index."""
     from bot import cli
     old = v3entry("8")
     ctx = _RecoverCtx(fragment=core(_own()), live=[old], snapshot=[old], ci="success",
                       runs={"publish-waiting": {"repo": cli.BIN, "id": 901, "workflow": 11,
-                                                "attempt": 1}})
+                                                "attempt": 1}} if recorded else None)
+    ctx.att.waiting, ctx.moving = ["meshtastic"], (901,)
     cancelled, wait = [], ctx.wait
     ctx.cancel = lambda repo, run_id: cancelled.append(int(run_id))
     ctx.wait = lambda repo, run_id, bound, **kw: (

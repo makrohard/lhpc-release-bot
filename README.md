@@ -383,9 +383,9 @@ of this workflow is queued; the hold stands, and the next Monday tries again.
 
 Recovery settles before it restores. A rollback that raced a publisher still running would be
 undone by it a minute later, so a writer that will not stop keeps the attempt open instead. A move of
-proven builds is never cancelled, only waited for: an upload cut short could leave no index. A
-publish whose own run id was never recorded — a dispatch whose reply was lost — is settled the
-only way it can be: nothing is concluded about it while any build is still running.
+proven builds is never cancelled, only waited for: an upload cut short could leave no index. The run
+id of a dispatch whose reply was lost is not in the record. For a build that leaves the attempt open
+for a person; for a move, recovery waits for every `publish-waiting` run that has not finished.
 
 Recovery reads `main` and the tag before deciding anything. A missing checkpoint never proves a
 push did not happen — the reply may have been lost — and rolling binaries back under a released
@@ -394,8 +394,8 @@ When those refs prove the release, recovery also **writes that state back** — 
 record that has not yet reached the commit point and is still open. A candidate that needed no
 binary publish is `prepared` for its whole proof, so that is the shape most likely to be left
 behind by a lost write, and leaving it there made the attempt permanently unfinishable and
-permanently blocking. A `restored` attempt is deliberately **not** promoted: it was rolled back,
-its binaries are out of the index, and a ref that happens to match is not evidence it released.
+permanently blocking. A `restored` attempt is deliberately **not** promoted: it was rolled back, its
+unproven binaries are out of the index, and a ref that happens to match is not evidence it released.
 It also refuses to replace an index entry that is not the one this attempt published: another
 publish in between is reported as a conflict, never overwritten.
 
