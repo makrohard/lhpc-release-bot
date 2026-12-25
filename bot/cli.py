@@ -1786,6 +1786,32 @@ def _judge_gate(ctx: Ctx, att: Attempt, number: int, key: str, refused: dict,
             if (b := _gate_job_problem(att, rec, run, jobs.get(n)))}, names + flags
 
 
+def _builds_not_public(ctx: Ctx, att: Attempt, target: str) -> list:
+    """Why the public list does not hold the binaries an image of `target` needs, a reason per stack.
+    The images builder checks the list for all images of a tag at once, so a PC image without its
+    binary would stop the Pi's too.
+
+    A build of this release that failed or was not moved is known from the record: a move of the web
+    client or the CLI changes no commit. Every stack, one whose build an earlier release left out
+    too, is read as the builder reads it (loraham-images check-binary-index.py): the entry published
+    last names each component the manifest pins at that pin."""
+    why = {u: "its new build is not public" for u in att.dispatched
+           if split_unit(u)[1] == target and u not in att.waiting}
+    try:
+        manifest = ctx.gh.file_at(LHPC, MANIFEST, att.candidate_sha)
+        pins = {c: src.pin for src in mf.pinned_sources(manifest) for c in src.consumers}
+        stacks = _live_index(ctx, mf.binary_index(manifest)).get("stacks", {})
+    except (GitHubError, ValueError) as exc:
+        return [f"the public binaries could not be compared: {exc}"]
+    for stack, covers in mf.binary_stacks(manifest).items():
+        entries = [e for e in stacks.get(stack, []) if e.get("target") == target]
+        newest = max(entries, key=lambda e: str(e.get("published_at") or ""), default={})
+        has = newest.get("components") or {}
+        if any(has.get(c) != pins[c] for c in {*covers, *has} if c in pins):
+            why.setdefault(unit_id(stack, target), "its public build is not at this release's commits")
+    return [f"{unit}: {reason}" for unit, reason in why.items()]
+
+
 def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
                        started: float, judged: dict) -> tuple:
     """`(withheld, seen, examined)` for the image gates, after a green release verdict.
@@ -1793,8 +1819,7 @@ def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
     A gate job is green only when it succeeded on the candidate, in the run attempt recorded.
     Anything else withholds its image with a reason: red, skipped, missing, another commit or
     attempt, a run that did not finish, a refused dispatch, evidence that could not be read.
-    So does a build for the image's target that is not public: the images builder checks the index
-    for all images of a tag at once, so without its binary the PC image would stop the Pi's too.
+    So does a binary the image needs that is not public (`_builds_not_public`).
     `withheld`: image -> reasons. `seen` (every job not green, a flag job included) and `examined`
     feed the `image-gate` degraded issue; only a run whose jobs were read is examined, so a run
     nobody read closes no issue. `judged`: run key -> a `_judge_gate` already made."""
@@ -1807,8 +1832,7 @@ def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
             seen[name] = (f"{problem} (reported only, gates nothing)" if (key, name) in FLAG_JOBS
                           else f"{problem}; its image is withheld")
     withheld = {image: [f"{j}: {why[(k, j)]}" for k, j in gates if (k, j) in why]
-                + [f"{u}: its new build is not public" for u in att.dispatched
-                   if split_unit(u)[1] == IMAGE_TARGETS[image] and u not in att.waiting]
+                + _builds_not_public(ctx, att, IMAGE_TARGETS[image])
                 for image, gates in IMAGE_GATES.items()}
     return {i: r for i, r in withheld.items() if r}, seen, examined
 

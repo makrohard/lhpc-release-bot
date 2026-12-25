@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from bot import cli
+from bot import manifest as mf
 from bot.attempt import Attempt
 from bot.cli import (
     LANE_JOB,
@@ -830,6 +831,26 @@ def test_prove_waits_for_ci_as_long_as_the_candidates_ci_yml_says(monkeypatch):
 DEBIAN, UBUNTU, X86 = "doc-run (debian13)", "doc-run (ubuntu2604)", "release-verify-x86"
 
 
+PINS = {"meshcom": {"meshcom-qemu": "1" * 40, "meshcom-gps-relay": "1" * 40},
+        "meshtastic": {"meshtastic": "2" * 40}}
+GATE_MANIFEST = "".join(
+    f"""
+[[stack]]
+id = "{stack}"
+binary = {{ covers = ["{next(iter(pins))}"], index_url = "{mf.BINARY_RELEASE}index-v3.json" }}
+""" + "".join(f"""
+[[stack.component]]
+id = "{c}"
+source = {{ path = "src/{c}", pin_commit = "{pin}" }}
+""" for c, pin in pins.items()) for stack, pins in PINS.items())
+
+
+def _public_entry(stack, day, target="amd64-trixie", **components):
+    """A public entry at the manifest's commits, except for the `components` named."""
+    return {"target": target, "published_at": f"2026-12-{day}T00:00:00Z",
+            "components": {**PINS[stack], **{c.replace("_", "-"): p for c, p in components.items()}}}
+
+
 class _GateCtx(_GreenLaneCtx):
     """stage_prove with the CI run green, the Pi lane at `pi`, and both gate runs faked."""
 
@@ -849,8 +870,10 @@ class _GateCtx(_GreenLaneCtx):
         # `waiting`: units whose builds wait. The public list gets them when the move is started;
         # `newer`: somebody else's entry comes before them.
         self.entries = {u: {"filename": f"{n}.tar.zst", "sha256": f"{n:064x}",
-                            "target": u.partition("@")[2] or cli.PI_TARGET}
+                            "target": u.partition("@")[2] or cli.PI_TARGET,
+                            "components": PINS[u.partition("@")[0]]}
                         for n, u in enumerate(waiting, 70)}
+        self.before = {stack: [_public_entry(stack, "01")] for stack in PINS}   # earlier releases'
         self.att.binary_index, self.att.waiting = "index-v3.json", list(waiting)
         self.att.published = dict(self.entries)
         self.att.runs.update({f"binary:{u}": {"repo": cli.BIN, "id": n}
@@ -895,7 +918,13 @@ class _GateCtx(_GreenLaneCtx):
     def release_asset(self, repo, tag, name):
         import json
         assert name == "index-v3.json"
-        return json.dumps({"schema": 3, "stacks": self.public}).encode()
+        if self.before is None:
+            raise cli.GitHubError("GET index-v3.json -> 502")
+        stacks = {s: self.public.get(s, []) + self.before.get(s, []) for s in PINS}
+        return json.dumps({"schema": 3, "stacks": stacks}).encode()
+
+    def file_at(self, repo, path, sha):
+        return GATE_MANIFEST if path == cli.MANIFEST else super().file_at(repo, path, sha)
 
     def wait(self, repo, run_id, bound, external=None):
         self.waited.append((int(run_id), bound))
@@ -1032,7 +1061,7 @@ def test_waiting_builds_are_tested_then_moved_and_only_then_installed_on_a_pc():
 def test_pc_builds_the_pc_lab_did_not_pass_stay_out_of_the_public_list(over, why):
     """The Pi's builds go public and the release goes on. The PC build keeps waiting; the note and
     its issue name the run that makes it public by hand."""
-    ctx = _GateCtx(waiting=WAITING, **over)
+    ctx = _GateCtx(waiting=(*WAITING, "meshtastic@amd64-resolute"), **over)
     assert cli.stage_prove(ctx) == 0
     assert [inputs for i, inputs, _ in ctx.calls if i == 10] == [{"runs": "70"}]
     assert [e["target"] for e in ctx.public["meshcom"]] == [cli.PI_TARGET]
@@ -1051,13 +1080,36 @@ def test_no_move_is_started_when_only_a_pc_build_waited_and_its_lab_is_red():
 
 def test_a_failed_pc_build_withholds_the_pc_image_although_every_gate_is_green():
     """The images builder checks the public list for all images of a tag at once: one without its
-    binary would stop the Pi images too. Ubuntu 26.04's build (failed as well) is in no image."""
+    binary would stop the Pi images too. Ubuntu 26.04's build (failed as well) is in no image. The
+    public PC build is at the same commits: a move of the web client or the CLI changes none."""
     ctx = _GateCtx(waiting=("meshcom",))
     ctx.att.dispatched.append("meshcom@amd64-trixie")
+    ctx.att.published["meshcom@amd64-trixie"] = {"filename": "x"}   # claimed before it failed
     assert cli.stage_prove(ctx) == 0
     assert ctx.att.withheld == ["pc-headless"]
     assert ("image pc-headless withheld: meshcom@amd64-trixie: its new build is not public"
             in ctx.att.notes)
+
+
+OLD = "0" * 40
+NOT_AT_PINS = "meshcom@amd64-trixie: its public build is not at this release's commits"
+
+
+@pytest.mark.parametrize("meshcom, reason", [
+    ([_public_entry("meshcom", "02", meshcom_qemu=OLD), _public_entry("meshcom", "01")], NOT_AT_PINS),
+    ([_public_entry("meshcom", "02", meshcom_gps_relay=OLD)], NOT_AT_PINS),     # carried, not covered
+    ([_public_entry("meshcom", "02", cli.PI_TARGET)], NOT_AT_PINS),             # none for a PC
+    (None, "the public binaries could not be compared: GET index-v3.json -> 502"),
+    ([_public_entry("meshcom", "01", meshcom_qemu=OLD), _public_entry("meshcom", "02")], ""),
+])
+def test_a_pc_binary_an_earlier_release_left_behind_withholds_the_pc_image(meshcom, reason):
+    """This release moves nothing, so its record knows no build. The public list does: the entry
+    published last is the one an image gets, and the images builder checks just that one."""
+    ctx = _GateCtx()
+    ctx.before = meshcom and {**ctx.before, "meshcom": meshcom}
+    assert cli.stage_prove(ctx) == 0
+    assert ctx.att.withheld == (["pc-headless"] if reason else [])
+    assert (f"image pc-headless withheld: {reason}" in ctx.att.notes) == bool(reason)
 
 
 def test_a_pc_install_refused_after_the_move_withholds_the_pc_image_by_name():
