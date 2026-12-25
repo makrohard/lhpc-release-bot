@@ -1254,7 +1254,8 @@ def _judge_build(ctx: Ctx, att: Attempt, number: int, unit: str, run: dict, entr
             att.waiting.append(unit)
         ctx.summary(f"built {unit}: {entry.get('sha256', '?')[:12]}, waiting for the test lab")
         return
-    if _canon(_live_index(ctx, att.binary_index).get("stacks", {}).get(unit)) != _canon(entry):
+    live = _live_index(ctx, att.binary_index).get("stacks", {}).get(unit)
+    if _canon(live) != _canon(_as_placed(entry, live)):
         raise Stop("build", f"the {unit} entry this build produced is not the live one — "
                    f"somebody published in between.",
                    "Nothing was released. Recovery will report the conflict rather than "
@@ -1409,13 +1410,31 @@ def short_key(e) -> str:
     return f"{str(sha)[:16]} {fp} {comp}"
 
 
-def _same_build(a: dict, b: dict) -> bool:
-    """The same published artifact, compared on everything the fragment states. `inputs`,
-    `published_at` and `build_run` are the publisher's own fields in index-v3.json; the fragment
-    has none of them."""
+# The releases of lhpc-binaries that hold packages; the index and the waiting files are in the first.
+PACKAGE_RELEASES = ("binaries", "binaries-2")
+
+
+def package_urls(filename) -> list:
+    return [f"https://github.com/{BIN}/releases/download/{rel}/{filename}"
+            for rel in PACKAGE_RELEASES]
+
+
+def _as_placed(entry, live):
+    """`entry`, a build's own, with the `url` of the published entry `live`: only the publisher
+    knows which release it put the package in. A `url` that is not this package's in one of
+    PACKAGE_RELEASES is not taken over, so the two entries stay different."""
+    if entry and live and live.get("url") in package_urls(entry["filename"]):
+        return dict(entry, url=live["url"])
+    return entry
+
+
+def _same_build(live: dict, mine: dict) -> bool:
+    """`live` is the published artifact of `mine`, compared on everything the fragment states.
+    `inputs`, `published_at` and `build_run` are the publisher's own fields in index-v3.json; the
+    fragment has none of them, and does not say in which release the package is."""
     def core(e):
         return {k: v for k, v in e.items() if k not in ("inputs", "published_at", "build_run")}
-    return _canon(core(a)) == _canon(core(b))
+    return _canon(core(live)) == _canon(core(_as_placed(mine, live)))
 
 
 def own_entry(att, stack: str, history) -> tuple:
@@ -1504,8 +1523,7 @@ def entry_from_fragment(raw, stack: str, candidate_sha: str, target: str = PI_TA
         return None
     if frag.get("target") != target:
         return None
-    frag["url"] = ("https://github.com/" + BIN + "/releases/download/binaries/"
-                   + frag["filename"])
+    frag["url"] = package_urls(frag["filename"])[0]
     return frag
 
 
@@ -2765,7 +2783,6 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
             if entry:
                 att.published[unit] = entry
                 ctx.save_attempt(number, att)
-    ours = dict(att.published)
     if att.binary_index == "index-v3.json":
         # A history, not a pointer: nothing is restored. An unproven attempt's OWN entries leave
         # it first; then an entry of a NEW composition stays where it is, and a replaced one is a
@@ -2779,6 +2796,7 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
                "outcome of this attempt's own build is unknown")
         conflicts = [_replaced(c, live, snapshot) for c in conflicts]
     else:
+        ours = {u: _as_placed(e, live.get(u)) for u, e in att.published.items()}
         restore, noop, conflicts = reconcile(att.dispatched, ours, live, snapshot)
         why = ("somebody published in between, or the outcome of this attempt's own build is "
                "unknown")

@@ -446,14 +446,16 @@ def test_a_record_built_from_a_full_history_index_stays_small(tmp_path, monkeypa
 
 # ---- every target a stack has: one build per target, judged per target ----
 TARGETS = ("aarch64-trixie", "amd64-trixie", "amd64-resolute")
+OUR_RELEASES = ("makrohard/lhpc-binaries binaries", "makrohard/lhpc-binaries binaries-2")
+FOREIGN_RELEASES = ("makrohard/lhpc-binaries binaries-3", "someone/lhpc-binaries binaries-2")
 
 
-def _target_entry(stack, target, n, own_run=None):
+def _target_entry(stack, target, n, own_run=None, release="makrohard/lhpc-binaries binaries"):
     """An index-v3 entry of `stack` for `target`, as the publisher writes it; `own_run` makes it
-    the build of that run (its fragment is `_target_frag`)."""
-    from bot import cli
+    the build of that run (its fragment is `_target_frag`), `release` is where its package is."""
     entry = {k: v for k, v in _target_frag(stack, target, n).items() if k != "stack"}
-    entry["url"] = f"https://github.com/{cli.BIN}/releases/download/binaries/{entry['filename']}"
+    repo, tag = release.split()
+    entry["url"] = f"https://github.com/{repo}/releases/download/{tag}/{entry['filename']}"
     return dict(entry, inputs={stack: f"{n:064x}"}, published_at="2026-12-05T08:00:00Z",
                 build_run=f"{own_run}.1" if own_run else f"{n}.1")
 
@@ -688,6 +690,8 @@ def test_a_pc_build_that_is_red_after_its_fragment_never_waits_for_the_move(monk
     (None, "waiting-700.json"),
     ([], "waiting-700.json does not hold"),
     ([_target_entry("meshcom", "aarch64-trixie", 699, own_run=699)], "waiting-700.json does not hold"),
+    *(([_target_entry("meshcom", "aarch64-trixie", 700, own_run=700, release=foreign)],
+       "waiting-700.json does not hold") for foreign in FOREIGN_RELEASES),
 ])
 def test_a_green_pi_build_without_its_own_waiting_entry_stops_the_release(monkeypatch, entries, said):
     from bot import cli
@@ -697,18 +701,27 @@ def test_a_green_pi_build_without_its_own_waiting_entry_stops_the_release(monkey
     assert ctx.att.waiting == []
 
 
-@pytest.mark.parametrize("live", [True, False])
-def test_a_build_for_index_json_is_judged_by_the_public_list_and_never_waits(monkeypatch, live):
-    """The older controllers' index has no waiting files: its build is public at once."""
-    import json
+@pytest.mark.parametrize("release", OUR_RELEASES)
+def test_a_waiting_build_is_ours_in_either_package_release(monkeypatch, release):
+    """The publisher decides which release a package goes to; the build's fragment names none."""
+    own = _target_entry("meshcom", TARGETS[0], 700, own_run=700, release=release)
+    ctx = _TargetsCtx("meshcom", {"schema": 3, "stacks": {}}, files={700: [own]})
+    assert _build(monkeypatch, ctx, "meshcom") == 0
+    assert ctx.att.waiting == ["meshcom"]
 
+
+@pytest.mark.parametrize("release", [*OUR_RELEASES, *FOREIGN_RELEASES, None])
+def test_a_build_for_index_json_is_judged_by_the_public_list_and_never_waits(monkeypatch, release):
+    """The older controllers' index has no waiting files: its build is public at once. It is ours
+    in either package release and nowhere else."""
     from bot import cli
     ctx = _TargetsCtx("meshcom", {"schema": 2, "stacks": {}}, files={700: None})
     ctx.att.binary_index = "index.json"
-    entry = cli.entry_from_fragment(json.dumps(_target_frag("meshcom", TARGETS[0], 700)),
-                                    "meshcom", CAND, TARGETS[0])
-    ctx.index["stacks"]["meshcom"] = entry if live else {}
-    if live:
+    if release:
+        entry = _target_entry("meshcom", TARGETS[0], 700, release=release)
+        ctx.index["stacks"]["meshcom"] = {k: v for k, v in entry.items() if k not in (
+            "inputs", "published_at", "build_run")}
+    if release in OUR_RELEASES:
         assert _build(monkeypatch, ctx, "meshcom") == 0
     else:
         with pytest.raises(cli.Stop, match="not the live one"):

@@ -304,9 +304,11 @@ def test_v3_our_build_must_be_the_newest_of_its_stack():
 
 
 def test_v3_an_entry_that_differs_in_provenance_is_not_ours():
-    from bot.cli import published_first
+    """Also when it is in the other package release: only its address is taken over, nothing else."""
+    from bot.cli import package_urls, published_first
     mine = v3entry("6")
-    twin = dict(mine, lhpc_commit="7" * 40)
+    mine["url"], other = package_urls(mine["filename"])
+    twin = dict(mine, lhpc_commit="7" * 40, url=other)
     assert not published_first({"meshtastic": [twin]}, "meshtastic", core(mine))
 
 
@@ -687,7 +689,8 @@ class _TargetsRecoverCtx(_RecoverCtx):
         return super().artifact_member(repo, run_id, name, member, attempt)
 
 
-def test_recovery_claims_and_withdraws_an_unclaimed_pc_build_of_an_unproven_attempt():
+@pytest.mark.parametrize("release", ["binaries", "binaries-2"])
+def test_recovery_claims_and_withdraws_an_unclaimed_pc_build_of_an_unproven_attempt(release):
     """The PC unit's fragment is claimed through its stack and target, so its live entry is
     known as this attempt's own: it is withdrawn under its STACK (rollback-binary names stacks),
     the read-back is judged per target, and nothing is reported as a conflict."""
@@ -699,7 +702,7 @@ def test_recovery_claims_and_withdraws_an_unclaimed_pc_build_of_an_unproven_atte
             "sha256": "6" * 64, "lhpc_commit": CAND, "components": {"meshtastic": "2" * 40},
             "target": "amd64-trixie"}
     mine = dict({k: v for k, v in frag.items() if k != "stack"},
-                url=f"https://github.com/{BIN}/releases/download/binaries/{frag['filename']}",
+                url=f"https://github.com/{BIN}/releases/download/{release}/{frag['filename']}",
                 inputs={"meshtastic": "3" * 64}, published_at="2026-12-05T08:00:00Z",
                 build_run="778.1")
     ctx = _TargetsRecoverCtx(live=[mine, old_pi, old_pc], pc_frag=frag,
@@ -771,15 +774,18 @@ def test_a_proven_attempt_keeps_its_binary():
     assert ctx.dispatches == [] and ctx.index["stacks"]["meshtastic"] == [mine, old]
 
 
-@pytest.mark.parametrize("run", [
-    "888.1",        # another publisher's run with the identical file, sha256, inputs, published_at
-    "777.2",        # the same run id, another attempt: a re-run this bot did not ask for
+@pytest.mark.parametrize("over", [
+    {"run": "888.1"},   # another publisher's run with the identical file, sha256, inputs, published_at
+    {"run": "777.2"},   # the same run id, another attempt: a re-run this bot did not ask for
+    {"url": "https://github.com/makrohard/lhpc-binaries/releases/download/binaries-3/"
+            "meshtastic-66666666.tar.zst"},     # an address in no package release
 ])
-def test_the_same_build_published_by_another_run_is_never_ours(run):
+def test_the_same_build_published_elsewhere_or_by_another_run_is_never_ours(over):
     """No own entry, so nothing is withdrawn; the history changed, so the attempt stays open."""
-    old, theirs = v3entry("8"), _own(run=run)
-    ctx = _RecoverCtx(fragment=core(theirs), live=[theirs, old], snapshot=[old])
+    old, theirs = v3entry("8"), _own(**over)
     from bot import cli
+    frag = dict(core(theirs), url=cli.package_urls(theirs["filename"])[0])
+    ctx = _RecoverCtx(fragment=frag, live=[theirs, old], snapshot=[old])
     with pytest.raises(cli.Stop, match="cannot claim"):
         _recover(ctx)
     assert ctx.dispatches == [] and ctx.index["stacks"]["meshtastic"] == [theirs, old]

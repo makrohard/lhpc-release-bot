@@ -149,6 +149,24 @@ class _TagTaken(_RecoverCtx):
         return "f" * 40 if ref.startswith("tags/") else super().ref(repo, ref)
 
 
+@pytest.mark.parametrize("tag, ours", [("binaries", True), ("binaries-2", True),
+                                       ("binaries-3", False)])
+def test_the_rollback_expects_the_entry_that_is_live_in_whichever_release(tag, ours):
+    """The child restores only over an entry equal to `expect_json`, address included. An address
+    outside the package releases is somebody else's entry: nothing is dispatched."""
+    import json
+    base = f"https://github.com/{cli.BIN}/releases/download"
+    ctx = _Legacy(withdraw="noop")
+    mine = ctx.att.published["meshtastic"]
+    live = dict(mine, url=f"{base}/{tag}/{mine['filename']}")
+    ctx.att.published = {"meshtastic": dict(mine, url=f"{base}/binaries/{mine['filename']}")}
+    ctx.legacy = {"stacks": {"meshtastic": live}}
+    with pytest.raises(cli.Stop, match="not the snapshot" if ours else "cannot claim"):
+        cli.stage_recover(ctx, "100")
+    assert [json.loads(inputs["expect_json"]) for _, inputs in ctx.dispatches] == (
+        [{"meshtastic": live}] if ours else [])
+
+
 def _own_v3(run="777.1"):
     from tests.test_transaction import _own
     return _own(run=run)
