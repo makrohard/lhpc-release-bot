@@ -885,6 +885,8 @@ class _GateCtx(_GreenLaneCtx):
             raise cli.GitHubError(f"POST {workflow} dispatches -> 422")
         if run_id == 10:
             for unit, entry in self.entries.items():
+                if str(self.att.runs[f"binary:{unit}"]["id"]) not in inputs["runs"].split():
+                    continue
                 other = [dict(entry, sha256="f" * 64)] if self.newer else []
                 self.public.setdefault(unit.partition("@")[0], []).extend(
                     [*other, dict(entry, published_at="2026-12-24T12:00:00Z", build_run="70.1")])
@@ -1015,9 +1017,36 @@ def test_waiting_builds_are_tested_then_moved_and_only_then_installed_on_a_pc():
         (6, {"release_verify": "true", "waiting": "70 71"}),
         (9, {"pc_verify": "true", "waiting": "70 71"}), (10, {"runs": "70 71"}), (8, {})]
     started = {i: waited for i, _, waited in ctx.calls}
-    assert started[9] == [] and 6 in started[10] and 10 in started[8]
+    assert started[9] == [] and 6 in started[10]
+    assert [i for i, _ in ctx.waited][-3:] == [9, 10, 8]    # each once, the PC lab before the move
     assert ctx.att.withheld == []
     assert ctx.att.runs["publish-waiting"]["repo"] == cli.BIN
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"x86": "failure"}, "failure"),
+    ({"timeouts": (9,)}, "did not finish within 40 min"),
+    ({"refuse": (9,)}, "dispatch refused"),
+    ({"unreadable": {9: "jobs"}}, "evidence unreadable"),
+])
+def test_pc_builds_the_pc_lab_did_not_pass_stay_out_of_the_public_list(over, why):
+    """The Pi's builds go public and the release goes on. The PC build keeps waiting; the note and
+    its issue name the run that makes it public by hand."""
+    ctx = _GateCtx(waiting=WAITING, **over)
+    assert cli.stage_prove(ctx) == 0
+    assert [inputs for i, inputs, _ in ctx.calls if i == 10] == [{"runs": "70"}]
+    assert [e["target"] for e in ctx.public["meshcom"]] == [cli.PI_TARGET]
+    assert Attempt.from_body(ctx.bodies[-1]).waiting == ["meshcom"]
+    note = next(n for n in ctx.att.notes if n.startswith("meshcom@amd64-trixie binary"))
+    assert f"{X86}: {why}" in note and "publish-waiting.yml with run 71" in note
+    assert "issue: degraded binary: meshcom@amd64-trixie" in ctx.summaries
+    assert ctx.att.withheld == ["pc-headless"]
+
+
+def test_no_move_is_started_when_only_a_pc_build_waited_and_its_lab_is_red():
+    ctx = _GateCtx(waiting=("meshcom@amd64-trixie",), x86="failure")
+    assert cli.stage_prove(ctx) == 0
+    assert 10 not in [i for i, _, _ in ctx.calls]
 
 
 def test_a_failed_pc_build_withholds_the_pc_image_although_every_gate_is_green():
@@ -1075,8 +1104,10 @@ def test_a_red_pi_lane_stops_and_the_running_pc_run_is_never_its_cause():
     assert "actions/runs/9" not in stop.value.detail and X86 not in stop.value.detail
 
 
-@pytest.mark.parametrize("left, bound", [(600, 600), (-5, 0)])
-def test_a_gate_wait_never_outlasts_the_prove_job(monkeypatch, left, bound):
+@pytest.mark.parametrize("left, gate, move", [
+    (40 * 60, 10 * 60, 30 * 60), (10 * 60, 0, 10 * 60), (-5, 0, 0)])
+def test_the_waits_never_outlast_the_prove_job_and_the_move_keeps_its_time(
+        monkeypatch, left, gate, move):
     import types
     now = {"t": 0.0}
     monkeypatch.setattr(cli, "time", types.SimpleNamespace(monotonic=lambda: now["t"]))
@@ -1089,9 +1120,9 @@ def test_a_gate_wait_never_outlasts_the_prove_job(monkeypatch, left, bound):
 
     ctx = _Slow(timeouts=(9,), waiting=WAITING)
     assert cli.stage_prove(ctx) == 0
-    assert dict(ctx.waited).get(9) == bound
-    assert dict(ctx.waited).get(10) == bound            # the move
-    assert f"{X86}: did not finish within {round(bound / 60)} min" in _notes(ctx)
+    assert dict(ctx.waited).get(9) == gate
+    assert dict(ctx.waited).get(10) == move
+    assert f"{X86}: did not finish within {round(gate / 60)} min" in _notes(ctx)
 
 
 def test_the_prove_ceiling_is_the_prove_jobs_own_timeout():

@@ -9,7 +9,8 @@ Milestones only.
 - The attempt record names the index's entries by short keys: with a longer history it would have passed
   the size of a GitHub issue, and every release with new binaries would have failed.
 - New binaries become public only after the test lab passed the candidate (lhpc-binaries'
-  `publish-waiting`); before, they were public as soon as they were built.
+  `publish-waiting`), a PC's only after the PC run passed it too; before, they were public as soon as
+  they were built.
 - MeshChat follows its branch's latest commit. A commit that changes the sources of its web page keeps
   its pin with an issue: LHPC ships that page prebuilt.
 - The Sideband app, PlatformIO and the Meshtastic decoder's `pycryptodomex` follow PyPI. The app and

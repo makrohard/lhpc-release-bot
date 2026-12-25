@@ -95,8 +95,8 @@ FLAG_JOBS = (("install-pc", "doc-run (ubuntu2604)"),)
 # The PC testlab run starts together with the Pi run (a dispatch of its own, in its own LHPC
 # concurrency group), and so does install-pc, unless builds wait: it installs from the public
 # index, so it then starts after their move. The gates are waited for one after the other once
-# the Pi verdict is in; each gets this from the end of the previous wait (install-pc up to 17 min;
-# measured 2026-12-05: Pi run 73, PC run 36 min).
+# the Pi verdict is in, the PC run before the move when PC builds wait; each gets this from the end
+# of the previous wait (install-pc up to 17 min; measured 2026-12-05: Pi run 73, PC run 36 min).
 IMAGE_GATE_WAIT = 40 * 60
 # The prove job's own ceiling (release.yml `prove: timeout-minutes`; a test reads the file) and
 # what it needs outside stage_prove's waits (job set-up before, verdict and saves after). A gate
@@ -1650,10 +1650,11 @@ def stage_prove(ctx: Ctx) -> int:
     ctx.summary(f"every required job succeeded on `{att.candidate_sha[:9]}`, and the release "
                 f"lane ran its cases.")
 
+    judged = _keep_unproven_pc_builds(ctx, att, number, refused, started)
     if att.waiting:
         _publish_waiting(ctx, att, number, started)
     refused.update(_dispatch_gate_runs(ctx, att, number, after_move))
-    withheld, seen, examined = image_gate_verdict(ctx, att, number, refused, started)
+    withheld, seen, examined = image_gate_verdict(ctx, att, number, refused, started, judged)
     att.withheld = sorted(withheld)
     att.notes += [f"image {v} withheld: " + "; ".join(withheld[v]) for v in att.withheld]
     # The image stage runs in another job and reads `withheld` from the saved record.
@@ -1674,6 +1675,29 @@ def _waiting_runs(att: Attempt) -> str:
 def _waiting_input(att: Attempt) -> dict:
     """The testlab input that installs the waiting builds; none without one."""
     return {"waiting": _waiting_runs(att)} if att.waiting else {}
+
+
+def _keep_unproven_pc_builds(ctx: Ctx, att: Attempt, number: int, refused: dict,
+                             started: float) -> dict:
+    """Take the PC builds out of `att.waiting` unless the PC test lab run passed them; the release
+    goes on without them, as after a failed PC build. The verdict is returned for the image gate:
+    both go by one reading. The wait leaves the move its own time."""
+    pc = [u for u in att.waiting if split_unit(u)[1] != PI_TARGET]
+    if not pc:
+        return {}
+    bad, _ = verdict = _judge_gate(ctx, att, number, "testlab-pc", refused,
+                                   started - BOUNDS["move"])
+    if bad:
+        why = "; ".join(f"{job}: {problem}" for job, problem in bad.items())
+        seen = {u: f"built, but not made public: {why}. If the build is not the cause, "
+                   f"lhpc-binaries' {MOVE_WORKFLOW} with run {att.runs[f'binary:{u}']['id']} "
+                   f"makes it public." for u in pc}
+        att.waiting = [u for u in att.waiting if u not in pc]
+        att.notes += [f"{u} binary {said}" for u, said in seen.items()]
+        ctx.save_attempt(number, att)
+        ctx.summary("\n" + "\n".join(f"{u}: {said}" for u, said in seen.items()))
+        _degraded(ctx, "binary", seen, ())
+    return {"testlab-pc": verdict}
 
 
 def _publish_waiting(ctx: Ctx, att: Attempt, number: int, started: float) -> None:
@@ -1741,8 +1765,30 @@ def _gate_job_problem(att: Attempt, rec: dict, run: dict, job: dict | None) -> s
     return ""
 
 
+def _judge_gate(ctx: Ctx, att: Attempt, number: int, key: str, refused: dict,
+                started: float) -> tuple:
+    """`(bad, read)` of one GATE_RUNS run, waited for: `bad`: job -> why it is not green on the
+    candidate; `read`: the jobs whose result was read, none when nobody could read the run."""
+    names = [j for gates in IMAGE_GATES.values() for k, j in gates if k == key]
+    flags = [j for k, j in FLAG_JOBS if k == key]
+    rec = att.runs.get(key)
+    if key in refused or not rec:
+        return dict.fromkeys(names, refused.get(key, "never dispatched")), []
+    bound = _gate_bound(IMAGE_GATE_WAIT, started)
+    try:
+        run = _wait(ctx, rec, bound, att, number)
+        if run.get("timed_out"):
+            return dict.fromkeys(names, f"did not finish within {round(bound / 60)} min"), []
+        jobs = {j.get("name"): j for j in ctx.gh.jobs(rec["repo"], int(rec["id"]),
+                                                      rec.get("attempt", 1))}
+    except GitHubError as exc:
+        return dict.fromkeys(names, f"evidence unreadable: {exc}"), []
+    return {n: b for n in names + flags
+            if (b := _gate_job_problem(att, rec, run, jobs.get(n)))}, names + flags
+
+
 def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
-                       started: float) -> tuple:
+                       started: float, judged: dict) -> tuple:
     """`(withheld, seen, examined)` for the image gates, after a green release verdict.
 
     A gate job is green only when it succeeded on the candidate, in the run attempt recorded.
@@ -1752,32 +1798,15 @@ def image_gate_verdict(ctx: Ctx, att: Attempt, number: int, refused: dict,
     for all images of a tag at once, so without its binary the PC image would stop the Pi's too.
     `withheld`: image -> reasons. `seen` (every job not green, a flag job included) and `examined`
     feed the `image-gate` degraded issue; only a run whose jobs were read is examined, so a run
-    nobody read closes no issue."""
+    nobody read closes no issue. `judged`: run key -> a `_judge_gate` already made."""
     why, seen, examined = {}, {}, set()     # why: (run key, job) -> why it is not green
     for key in GATE_RUNS:
-        names = [j for gates in IMAGE_GATES.values() for k, j in gates if k == key]
-        flags = [j for k, j in FLAG_JOBS if k == key]
-        rec = att.runs.get(key)
-        if key in refused or not rec:
-            bad = dict.fromkeys(names, refused.get(key, "never dispatched"))
-        else:
-            bound = _gate_bound(IMAGE_GATE_WAIT, started)
-            try:
-                run = _wait(ctx, rec, bound, att, number)
-                if run.get("timed_out"):
-                    bad = dict.fromkeys(names, f"did not finish within {round(bound / 60)} min")
-                else:
-                    jobs = {j.get("name"): j for j in ctx.gh.jobs(rec["repo"], int(rec["id"]),
-                                                                  rec.get("attempt", 1))}
-                    examined.update(names + flags)
-                    bad = {n: b for n in names + flags
-                           if (b := _gate_job_problem(att, rec, run, jobs.get(n)))}
-            except GitHubError as exc:
-                bad = dict.fromkeys(names, f"evidence unreadable: {exc}")
+        bad, read = judged.get(key) or _judge_gate(ctx, att, number, key, refused, started)
+        examined.update(read)
         for name, problem in bad.items():
             why[(key, name)] = problem
-            seen[name] = (f"{problem}; its image is withheld" if name in names
-                          else f"{problem} (reported only, gates nothing)")
+            seen[name] = (f"{problem} (reported only, gates nothing)" if (key, name) in FLAG_JOBS
+                          else f"{problem}; its image is withheld")
     withheld = {image: [f"{j}: {why[(k, j)]}" for k, j in gates if (k, j) in why]
                 + [f"{u}: its new build is not public" for u in att.dispatched
                    if split_unit(u)[1] == IMAGE_TARGETS[image] and u not in att.waiting]

@@ -127,11 +127,13 @@ A run the bot waits on (controller CI, test lab, binary build, image build) whos
 When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history newer controllers read); in `index-v3.json` nothing is restored: an attempt that is not proven has its own entries withdrawn, a proven entry of a new composition stays public, and a rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
 
 The test lab gets the run ids of the waiting builds (its `waiting` input) and installs exactly these.
-A red Pi run therefore leaves the public index as it was. The Pi's verdict moves the PC builds too;
-the lab does not run the daemon's build or one for Ubuntu 26.04 (`amd64-resolute`). From the move on,
-so already before the release, boxes with LHPC 0.14.0 or newer take the new builds: such a controller
-installs the newest entry for its target whatever its commits, and offers it to an installed stack as
-an update. A candidate whose manifest names `index.json` has no waiting builds: its binaries are
+A red Pi run therefore leaves the public index as it was. The PC builds move only when the PC run is
+green too; else they keep waiting, the release goes on, and the attempt issue names the run id that
+lhpc-binaries' `publish-waiting` takes to make each public by hand. The lab does not run the daemon's
+build or one for Ubuntu 26.04 (`amd64-resolute`); these move with the others of the Pi or the PC. From
+the move on, so already before the release, boxes with LHPC 0.14.0 or newer take the new builds: such a
+controller installs the newest entry for its target whatever its commits, and offers it to an installed
+stack as an update. A candidate whose manifest names `index.json` has no waiting builds: its binaries are
 public before the proof.
 
 ## What you see
@@ -173,8 +175,8 @@ public before the proof.
   (`degraded source: <key>`), or a person's freeze (`degraded freeze: <key>`, open until its line
   is deleted), or a test-lab gate left unproven by an external outage (`degraded gate: <job>`,
   closed only by a run in which that job succeeded), or a web-client channel the `web` stage could
-  not keep current (`degraded web: <key>`), or a PC target's binary the `build` stage could not
-  publish (`degraded binary: <stack>@<target>`), or a PC image gate job that is not green or could
+  not keep current (`degraded web: <key>`), or a PC target's binary that is not
+  public (`degraded binary: <stack>@<target>`: its build failed or the PC test lab did not pass it), or a PC image gate job that is not green or could
   not be judged (`degraded image-gate: <job>`; the Ubuntu install job `doc-run (ubuntu2604)` is
   reported this way and gates nothing), or a release held at plan by `main`'s version tags
   (`degraded release: version`, closed by the next full run that moves something and tags clean) —
