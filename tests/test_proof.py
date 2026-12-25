@@ -1067,7 +1067,7 @@ def test_a_pc_install_refused_after_the_move_withholds_the_pc_image_by_name():
     assert f"{DEBIAN}: dispatch refused: POST install-pc.yml dispatches -> 422" in _notes(ctx)
 
 
-def test_a_move_cancelled_in_the_publishers_queue_is_asked_for_once_more():
+def test_a_cancelled_move_is_asked_for_once_more():
     ctx = _GateCtx(waiting=WAITING, move=("cancelled", "success"))
     assert cli.stage_prove(ctx) == 0
     assert [i for i, _, _ in ctx.calls] == [6, 9, 10, 10, 8]

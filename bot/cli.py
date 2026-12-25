@@ -1703,8 +1703,7 @@ def _keep_unproven_pc_builds(ctx: Ctx, att: Attempt, number: int, refused: dict,
 def _publish_waiting(ctx: Ctx, att: Attempt, number: int, started: float) -> None:
     """Make the proven builds public, all in one upload (lhpc-binaries publish-waiting.yml), and
     read the index back. Stops when that is not confirmed. A cancelled move is asked for once
-    more: GitHub cancels a run that waits for the publisher's group when another one queues, and
-    a repeat is safe."""
+    more: a repeat changes nothing that is public already."""
     for _ in range(2):
         move = ctx.gh.dispatch(BIN, MOVE_WORKFLOW, "main", {"runs": _waiting_runs(att)})
         rec = att.runs["publish-waiting"] = ctx.record_run(BIN, move)
