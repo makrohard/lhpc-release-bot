@@ -126,7 +126,7 @@ A run the bot waits on (controller CI, test lab, binary build, image build) whos
 
 When a stage before the commit point fails, recovery restores the index and deletes the candidate branch. The index is the one the candidate's manifest names (`index.json`, or `index-v3.json`, the per-stack history newer controllers read); in `index-v3.json` nothing is restored: an attempt that is not proven has its own entries withdrawn, a proven entry of a new composition stays public, and a rebuild that replaced a composition already in the index stops recovery as a conflict. If the failure named the stack that broke, it also holds that stack and sends a retry — see [Freeze a pin](#freeze-a-pin).
 
-The test lab gets the run ids of the waiting builds (its `waiting` input) and installs exactly these.
+The test lab gets the run ids of the waiting builds (its `waiting` input) and installs these, not the public ones.
 A red Pi run therefore leaves the public index as it was. The PC builds move only when the PC run is
 green too; else they keep waiting, the release goes on, and the attempt issue names the run id that
 lhpc-binaries' `publish-waiting` takes to make each public by hand. The lab does not run the daemon's

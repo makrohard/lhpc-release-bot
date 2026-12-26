@@ -1732,14 +1732,15 @@ def _publish_waiting(ctx: Ctx, att: Attempt, number: int, started: float) -> Non
     if run.get("conclusion") != "success":
         raise Stop("prove", "the proven binaries could not be made public "
                    f"({run.get('conclusion') or 'not finished'}).",
-                   "Nothing was released. Inspect the publish-waiting run before re-running.",
+                   "No controller was released; the binaries may be public already. Inspect the "
+                   "publish-waiting run before re-running.",
                    detail=run.get("html_url", ""))
     live = unit_view(_live_index(ctx, att.binary_index).get("stacks", {}))
     missing = [u for u in att.waiting if not published_first(live, u, att.published[u])]
     if missing:
         raise Stop("prove", f"the move succeeded, but {', '.join(missing)} is not the newest entry "
                    f"of {att.binary_index} — somebody published in between.",
-                   "Nothing was released. Compare the index with the waiting builds before "
+                   "No controller was released. Compare the index with the waiting builds before "
                    "re-running.", detail=run.get("html_url", ""))
     ctx.summary(f"published {', '.join(att.waiting)}.")
     _degraded(ctx, "binary", {}, set(att.waiting))
