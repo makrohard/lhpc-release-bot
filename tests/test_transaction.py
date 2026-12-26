@@ -587,7 +587,8 @@ class _RecoverCtx:
 
     def unfinished_runs(self, repo, workflow, confirm_s=0.0):
         assert (repo, workflow) == (self.cli.BIN, "publish-waiting.yml") and confirm_s > 60
-        return [{"id": i} for i in self.moving]
+        now, self.moving = self.moving[:1], self.moving[1:]     # one more is listed at each question
+        return [{"id": i} for i in now]
 
     def cancel(self, repo, run_id):
         pass
@@ -877,7 +878,8 @@ def test_recovery_waits_for_a_running_move_and_never_cancels_it(recorded):
     ctx = _RecoverCtx(fragment=core(_own()), live=[old], snapshot=[old], ci="success",
                       runs={"publish-waiting": {"repo": cli.BIN, "id": 901, "workflow": 11,
                                                 "attempt": 1}} if recorded else None)
-    ctx.att.waiting, ctx.moving = ["meshtastic"], (901,)
+    # Without its id in the record, a move by hand (899) is listed first and ours only later.
+    ctx.att.waiting, ctx.moving = ["meshtastic"], () if recorded else (899, 901)
     cancelled, wait = [], ctx.wait
     ctx.cancel = lambda repo, run_id: cancelled.append(int(run_id))
     ctx.wait = lambda repo, run_id, bound, **kw: (

@@ -2751,15 +2751,18 @@ def stage_recover(ctx: Ctx, run_id: str = "") -> int:
     writers = {int(rec["id"]) if isinstance(rec, dict) else int(rec): name
                for name, rec in att.runs.items()
                if name.startswith("binary:") or name in ("rollback", "publish-waiting")}
-    if att.waiting:
-        # A move whose dispatch lost its reply is not in the record, so every move still under way
-        # is waited for, ours or not: the entries then tell whose they are.
-        writers |= {int(r["id"]): "publish-waiting" for r in
-                    ctx.gh.unfinished_runs(BIN, MOVE_WORKFLOW, confirm_s=RUN_VISIBLE_S)}
-    for rid, name in writers.items():
-        run = ctx.gh.wait(BIN, rid, BOUNDS["settle"], poll_s=15, rerun=False)
-        if run.get("timed_out") or run.get("status") != "completed":
-            unsettled.append(f"{name} (run {rid}) is still running")
+    settled = set()
+    while new := {rid: name for rid, name in writers.items() if rid not in settled}:
+        for rid, name in new.items():
+            run = ctx.gh.wait(BIN, rid, BOUNDS["settle"], poll_s=15, rerun=False)
+            if run.get("timed_out") or run.get("status") != "completed":
+                unsettled.append(f"{name} (run {rid}) is still running")
+        settled |= set(new)
+        if att.waiting:
+            # A move whose dispatch lost its reply is not in the record, so every move still under way
+            # is waited for, ours or not, until no new one is listed: the entries then tell whose they are.
+            writers |= {int(r["id"]): "publish-waiting" for r in
+                        ctx.gh.unfinished_runs(BIN, MOVE_WORKFLOW, confirm_s=RUN_VISIBLE_S)}
     if unsettled:
         raise _recover_stop(ctx, number, att, "recovery could not settle: " + "; ".join(unsettled),
                             Stop("recover", "a publisher this attempt started has not stopped:\n\n"
