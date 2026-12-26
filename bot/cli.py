@@ -1204,8 +1204,8 @@ def stage_build(ctx: Ctx) -> int:
                              f"{stop.observed}")
             ctx.summary(f"\n{unit}: {stop.observed} Not a stop: a PC target.")
     ctx.save_attempt(number, att)
-    if pc:
-        _degraded(ctx, "binary", seen, set(pc))
+    if seen:
+        _degraded(ctx, "binary", seen, ())      # closed once the build is public (`_publish_waiting`)
     return 0
 
 
@@ -1742,6 +1742,7 @@ def _publish_waiting(ctx: Ctx, att: Attempt, number: int, started: float) -> Non
                    "Nothing was released. Compare the index with the waiting builds before "
                    "re-running.", detail=run.get("html_url", ""))
     ctx.summary(f"published {', '.join(att.waiting)}.")
+    _degraded(ctx, "binary", {}, set(att.waiting))
 
 
 def _dispatch_gate_runs(ctx: Ctx, att: Attempt, number: int, keys: list) -> dict:

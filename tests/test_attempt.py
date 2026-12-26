@@ -738,10 +738,10 @@ def test_a_pc_build_that_misses_the_shared_deadline_is_flagged_and_stays_recorde
     assert "binary:meshcom@amd64-trixie" in ctx.att.runs
 
 
-def test_a_pc_target_published_again_closes_its_issue(monkeypatch):
+def test_a_pc_target_built_again_keeps_its_issue_until_it_is_public(monkeypatch):
     ctx = _TargetsCtx("meshcom", _meshcom_index(), open_issue="meshcom@amd64-trixie")
     assert _build(monkeypatch, ctx, "meshcom") == 0
-    assert ctx.closed == [9] and ctx.opened == []
+    assert ctx.closed == [] and ctx.opened == []
 
 
 def test_a_red_pi_build_still_stops_and_names_its_stack(monkeypatch):

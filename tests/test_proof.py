@@ -1072,6 +1072,17 @@ def test_pc_builds_the_pc_lab_did_not_pass_stay_out_of_the_public_list(over, why
     assert ctx.att.withheld == ["pc-headless"]
 
 
+@pytest.mark.parametrize("x86, closed", [("success", [5]), ("failure", [])])
+def test_the_issue_of_a_pc_build_is_closed_once_the_build_is_public(monkeypatch, x86, closed):
+    """A red PC lab in every release is one state that lasts, so its issue stays open and counts on."""
+    ctx = _GateCtx(waiting=WAITING, x86=x86)
+    monkeypatch.setattr(ctx, "open_issues", lambda repo, label: [
+        {"number": 5, "title": "degraded binary: meshcom@amd64-trixie"}] if label == cli.DEGRADED else [])
+    assert cli.stage_prove(ctx) == 0
+    assert ctx.closed == closed
+    assert "issue: degraded binary: meshcom@amd64-trixie" not in ctx.summaries
+
+
 def test_no_move_is_started_when_only_a_pc_build_waited_and_its_lab_is_red():
     ctx = _GateCtx(waiting=("meshcom@amd64-trixie",), x86="failure")
     assert cli.stage_prove(ctx) == 0

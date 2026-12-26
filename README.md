@@ -176,8 +176,8 @@ public before the proof.
   is deleted), or a test-lab gate left unproven by an external outage (`degraded gate: <job>`,
   closed only by a run in which that job succeeded), or a web-client channel the `web` stage could
   not keep current (`degraded web: <key>`), or a PC target's binary that is not public
-  (`degraded binary: <stack>@<target>`: its build failed or the PC test lab did not pass it;
-  releases leave out the PC image as long as the public `amd64-trixie` binary is at other commits
+  (`degraded binary: <stack>@<target>`: its build failed or the PC test lab did not pass it,
+  closed once a later build is public; releases leave out the PC image as long as the public `amd64-trixie` binary is at other commits
   than theirs), or a PC image gate job that is not green or could not be judged
   (`degraded image-gate: <job>`; the Ubuntu install job `doc-run (ubuntu2604)` is reported this way
   and gates nothing), or a release held at plan by `main`'s version tags
