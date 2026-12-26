@@ -54,6 +54,17 @@ RUN_VISIBLE_POLL_S = 5.0
 LIST_RECHECK_S = 30.0
 
 
+def with_retries(download, what: str):
+    """`download(what)` with the tries of a GET above; an answer below 500 is not asked for again."""
+    for wait in (*GET_RETRY_WAITS, None):
+        try:
+            return download(what)
+        except (OSError, http.client.HTTPException, GitHubError) as exc:   # urllib's are OSErrors
+            if wait is None or 0 < getattr(exc, "status", 0) < 500:
+                raise
+            time.sleep(wait)
+
+
 class GitHubError(RuntimeError):
     """`status` is the HTTP status (0 when no response came): a 404 is decided by it, never by
     the message, which carries the response body."""
@@ -409,7 +420,9 @@ class GitHub:
         arts = self.get(f"/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100")
         named = [a for a in arts.get("artifacts", []) if a["name"] == name]
         art = self._judged_artifact(repo, run_id, named, attempt) if named else None
-        return self._signed_download(art["archive_download_url"]) if art else b""
+        if not art:
+            return b""
+        return with_retries(self._signed_download, art["archive_download_url"])   # a new signed URL per try
 
     def _judged_artifact(self, repo: str, run_id: int, named: list, attempt: int) -> dict | None:
         """Which of a run's same-named artifacts belongs to `attempt`, the attempt the caller
@@ -473,9 +486,9 @@ class GitHub:
         except urllib.error.HTTPError as exc:
             if exc.code not in (301, 302, 303, 307, 308):
                 detail = exc.read().decode("utf-8", "replace")[:400]
-                raise GitHubError(f"GET {url} -> {exc.code}: {detail}") from None
+                raise GitHubError(f"GET {url} -> {exc.code}: {detail}", status=exc.code) from None
             location = exc.headers.get("Location")
-        except (urllib.error.URLError, OSError) as exc:
+        except (OSError, http.client.HTTPException) as exc:
             raise GitHubError(f"GET {url} -> {exc}") from None
         if not location:
             raise GitHubError(f"GET {url} -> redirect with no Location")
@@ -483,9 +496,10 @@ class GitHub:
             signed = urllib.request.Request(location, headers={"User-Agent": "lhpc-release-bot"})
             with urllib.request.urlopen(signed, timeout=120) as r:
                 return r.read()
-        except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
-            code = getattr(exc, "code", exc)
-            raise GitHubError(f"the signed artifact download failed -> {code}") from None
+        except (OSError, http.client.HTTPException) as exc:
+            code = getattr(exc, "code", 0)
+            raise GitHubError(f"the signed artifact download failed -> {code or exc}",
+                              status=code) from None
 
     def artifact_member(self, repo: str, run_id: int, artifact: str, suffix: str,
                         attempt: int) -> bytes:

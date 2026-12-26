@@ -286,7 +286,7 @@ def test_a_refused_push_with_one_ref_on_the_candidate_is_not_a_release(tmp_path,
     att = _att(base_sha=remote.base, candidate_sha=remote.candidate)
     real_git = cli.git
 
-    def racing_git(*args, cwd=None, check=True):
+    def racing_git(*args, cwd=None, check=True, waits=()):
         if args[:2] == ("push", "--atomic"):
             if moved == "main":
                 git("push", "-q", "origin", f"{remote.candidate}:refs/heads/main",
@@ -297,7 +297,7 @@ def test_a_refused_push_with_one_ref_on_the_candidate_is_not_a_release(tmp_path,
             if check:
                 raise RuntimeError("git push --atomic: rejected (stale info)")
             return ""
-        return real_git(*args, cwd=cwd, check=check)
+        return real_git(*args, cwd=cwd, check=check, waits=waits)
 
     monkeypatch.setattr(cli, "git", racing_git)
     ctx = _Ctx(remote, att)
