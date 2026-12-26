@@ -744,6 +744,17 @@ def test_a_pc_target_built_again_keeps_its_issue_until_it_is_public(monkeypatch)
     assert ctx.closed == [] and ctx.opened == []
 
 
+def test_a_pc_build_that_fails_when_it_is_judged_again_no_longer_waits(monkeypatch):
+    """A re-run of the job judges the recorded build again; only one that is good now goes to the lab and the move."""
+    ctx = _TargetsCtx("meshcom", _meshcom_index())
+    assert _build(monkeypatch, ctx, "meshcom") == 0
+    waiting = list(ctx.att.waiting)
+    ctx.files[ctx.att.runs["binary:meshcom@amd64-trixie"]["id"]] = None
+    assert _build(monkeypatch, ctx, "meshcom") == 0
+    assert "meshcom@amd64-trixie" in waiting
+    assert ctx.att.waiting == [u for u in waiting if u != "meshcom@amd64-trixie"]
+
+
 def test_a_red_pi_build_still_stops_and_names_its_stack(monkeypatch):
     from bot import cli
     ctx = _TargetsCtx("meshcom", _meshcom_index(), red={700}, unclaimed={700}, regress={700})

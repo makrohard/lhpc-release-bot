@@ -1213,6 +1213,7 @@ def _judge_build(ctx: Ctx, att: Attempt, number: int, unit: str, run: dict, entr
     """One unit's build: it finished, it is green, its fragment is claimable, and its entry is
     in the run's waiting file (index-v3.json; the unit then joins `att.waiting`) or the live one
     (index.json). Stops otherwise."""
+    att.waiting = [u for u in att.waiting if u != unit]     # a re-run of this job judges it again
     rec = att.runs[f"binary:{unit}"]
     run_id = int(rec["id"])
     if run.get("timed_out"):
@@ -1250,8 +1251,7 @@ def _judge_build(ctx: Ctx, att: Attempt, number: int, unit: str, run: dict, entr
             raise Stop("build", f"{name} does not hold the {unit} entry this build produced.",
                        "Nothing was released. Inspect the publish job before re-running.",
                        detail=run.get("html_url", ""))
-        if unit not in att.waiting:
-            att.waiting.append(unit)
+        att.waiting.append(unit)
         ctx.summary(f"built {unit}: {entry.get('sha256', '?')[:12]}, waiting for the test lab")
         return
     live = _live_index(ctx, att.binary_index).get("stacks", {}).get(unit)
