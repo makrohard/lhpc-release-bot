@@ -1162,12 +1162,15 @@ def test_a_red_pi_lane_leaves_the_waiting_builds_where_they_are():
     ({"timeouts": (10,)}, "could not be made public (not finished)"),
     ({"newer": True}, "meshcom, meshcom@amd64-trixie is not the newest entry"),
 ])
-def test_a_move_that_is_not_confirmed_stops_the_release(over, said):
+def test_a_move_that_is_not_confirmed_stops_the_release(monkeypatch, over, said):
     ctx = _GateCtx(waiting=WAITING, **over)
+    monkeypatch.setattr(ctx, "open_issues", lambda repo, label: [
+        {"number": 5, "title": "degraded binary: meshcom@amd64-trixie"}] if label == cli.DEGRADED else [])
     with pytest.raises(cli.Stop) as stop:
         cli.stage_prove(ctx)
     assert said in stop.value.observed
     assert 8 not in [i for i, _, _ in ctx.calls]
+    assert ctx.closed == [], "the issue of a build that is not known to be public"
 
 
 def test_a_red_pi_lane_stops_and_the_running_pc_run_is_never_its_cause():
