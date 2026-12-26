@@ -612,6 +612,8 @@ DEGRADED_SAYS = {
                "full run that can use the input closes this issue."),
     "freeze": ("A person's `freeze` line in policy.toml holds this input until the line is deleted: "
                "it never ends by itself. A full run after that closes this issue."),
+    "binary": ("The release goes on without this build. The release that makes a later build public "
+               "closes this issue; after a move by hand, close it by hand."),
 }
 PERSISTENT_AFTER = 3        # occurrences of the same degraded state before its issue says so
 
