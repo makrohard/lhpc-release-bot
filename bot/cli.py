@@ -1823,7 +1823,8 @@ def _builds_not_public(ctx: Ctx, att: Attempt, target: str) -> list:
     except (GitHubError, ValueError) as exc:
         return [f"the public binaries could not be compared: {exc}"]
     for stack, covers in mf.binary_stacks(manifest).items():
-        entries = [e for e in stacks.get(stack, []) if e.get("target") == target]
+        entries = [e for e in stacks.get(stack, [])     # index.json has one entry per stack, the Pi's, and no list
+                   if isinstance(e, dict) and e.get("target") == target]
         newest = max(entries, key=lambda e: str(e.get("published_at") or ""), default={})
         has = newest.get("components") or {}
         if any(has.get(c) != pins[c] for c in {*covers, *has} if c in pins):

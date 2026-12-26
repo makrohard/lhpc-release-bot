@@ -6,6 +6,7 @@ loudly as one that proved something. Each case here is one of those mistakes.
 """
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -1121,6 +1122,17 @@ def test_a_pc_binary_an_earlier_release_left_behind_withholds_the_pc_image(meshc
     assert cli.stage_prove(ctx) == 0
     assert ctx.att.withheld == (["pc-headless"] if reason else [])
     assert (f"image pc-headless withheld: {reason}" in ctx.att.notes) == bool(reason)
+
+
+def test_a_candidate_on_the_older_index_withholds_the_pc_image_only(monkeypatch):
+    """index.json has one entry per stack, the Pi's, where index-v3.json has a list."""
+    ctx = _GateCtx()
+    ctx.att.binary_index = "index.json"
+    monkeypatch.setitem(globals(), "GATE_MANIFEST", GATE_MANIFEST.replace("index-v3.json", "index.json"))
+    monkeypatch.setattr(ctx, "release_asset", lambda repo, tag, name: json.dumps(
+        {"schema": 2, "stacks": {s: _public_entry(s, "01", cli.PI_TARGET) for s in PINS}}).encode())
+    assert cli.stage_prove(ctx) == 0
+    assert ctx.att.withheld == ["pc-headless"]
 
 
 def test_a_pc_install_refused_after_the_move_withholds_the_pc_image_by_name():
